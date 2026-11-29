@@ -98,6 +98,9 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
                 if item["kind"] == "owner_greeting" and not await self._owner_greeting_allowed(item):
                     self.tool_dropped += 1
                     continue
+                if item["kind"] == "global_trigger" and not await self._global_trigger_allowed(item):
+                    self.tool_dropped += 1
+                    continue
                 extra = dict(item.get("extra", {}))
                 if item["kind"] == "ad":
                     schedule = await self._refresh_ads(gid, expected=item["broadcaster_id"])
@@ -253,6 +256,14 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
                         self._enqueue_tool(gid, bid, "trigger", name, trigger["message"], priority=2,
                             user=event.get("chatter_user_name", "Viewer"), args=text, twitch_id=event["chatter_user_id"],
                             login=event.get("chatter_user_login"), revision=cfg.get("automation_revision", 0))
+                for name, trigger in (await self._global_trigger_records()).items():
+                    key, now = (gid, "global:" + name), time.monotonic()
+                    if trigger.get("enabled") and now >= self.trigger_due.get(key, 0) and word_matches(trigger["word"], text):
+                        self.trigger_due[key] = now + trigger.get("cooldown", 30)
+                        self._enqueue_tool(gid, bid, "global_trigger", name, trigger["message"], priority=2,
+                            user=event.get("chatter_user_name", "Viewer"), args=text, twitch_id=event["chatter_user_id"],
+                            login=event.get("chatter_user_login"), revision=cfg.get("automation_revision", 0),
+                            global_revision=trigger["revision"])
             except (BridgeError, ValueError, KeyError, TypeError) as exc:
                 self.tool_status[gid] = str(exc) if isinstance(exc, (BridgeError, ValueError)) else "Chat automation unavailable"
             finally:

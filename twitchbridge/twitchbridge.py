@@ -20,6 +20,7 @@ from .stream_tools import StreamToolsMixin, FIRST_DEFAULTS, STREAK_DEFAULTS
 from .ads import AD_DEFAULTS
 from .channel_edit import ChannelEditMixin, CHANNEL_COMMANDS
 from .global_commands import GlobalCommandsMixin
+from .global_triggers import GlobalTriggersMixin
 from .quotes import QuotesMixin, QUOTE_DEFAULTS
 from .personal_tools import PersonalToolsMixin, OWNER_GREETING, COUNTDOWN_DEFAULTS
 
@@ -29,13 +30,13 @@ SOCKET = "wss://eventsub.wss.twitch.tv/ws"
 SCOPES = " ".join(sorted(BOT_SCOPES))
 
 
-class TwitchBridge(PersonalToolsMixin, QuotesMixin, GlobalCommandsMixin, ChannelEditMixin, StreamToolsMixin, ChannelEventsMixin, CommunityMixin, commands.Cog):
+class TwitchBridge(GlobalTriggersMixin, PersonalToolsMixin, QuotesMixin, GlobalCommandsMixin, ChannelEditMixin, StreamToolsMixin, ChannelEventsMixin, CommunityMixin, commands.Cog):
     """Connect Twitch broadcasters to Discord servers (bot owner only)."""
 
     def __init__(self, bot):
         self.bot = bot
         self.config = Config.get_conf(self, identifier=981376420016, force_registration=True)
-        self.config.register_global(bot_auth={}, global_commands={}, owner_twitch={}, owner_greeting=copy.deepcopy(OWNER_GREETING))
+        self.config.register_global(bot_auth={}, global_commands={}, global_triggers={}, owner_twitch={}, owner_greeting=copy.deepcopy(OWNER_GREETING))
         self.config.register_guild(broadcaster="", broadcaster_id="", broadcaster_auth={},
                                    chatlog=None, enabled=False, custom_commands={},
                                    announcements=None, command_prefix="!", announcement_color="primary",
@@ -683,6 +684,9 @@ class TwitchBridge(PersonalToolsMixin, QuotesMixin, GlobalCommandsMixin, Channel
             if automation_guard is not None and automation_guard.get("kind") == "owner_greeting":
                 if not await self._owner_greeting_allowed(automation_guard):
                     raise BridgeError("Owner greeting settings changed before delivery.")
+            if automation_guard is not None and automation_guard.get("kind") == "global_trigger":
+                if not await self._global_trigger_allowed(automation_guard):
+                    raise BridgeError("This global trigger changed before delivery.")
             if countdown_guard is not None:
                 cfg = await self.config.guild_from_id(guild_id).all()
                 if not cfg["enabled"] or cfg["broadcaster_id"] != expected_broadcaster:

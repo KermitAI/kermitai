@@ -1547,3 +1547,37 @@ manual re-enabling. The next new stream automatically starts a fresh schedule.
 
 These saved schedules survive reloads; manually started `!timer` countdowns remain
 one-shot, in-memory timers and are not converted into per-stream schedules.
+
+### Bot-owner-only global word triggers
+
+Configure automatic word/phrase responses once for all enabled linked streams:
+```
+.twitchglobaltrigger add modlove "mod love" Show our moderators some love, {user}!
+.twitchglobaltrigger edit modlove "mod love" {choose "Our mods are amazing!" "Thanks to our wonderful mods!"}
+.twitchglobaltrigger message modlove Show our moderators some love!
+.twitchglobaltrigger enabled modlove true
+.twitchglobaltrigger cooldown modlove 30
+.twitchglobaltrigger list
+.twitchglobaltrigger view modlove
+.twitchglobaltrigger remove modlove
+```
+Every command and subcommand is bot-owner-only; server owners, administrators and
+moderators cannot create, edit, disable or remove global triggers. `delete` is an
+alias for `remove`. Names use the same 1-32-character rules as local triggers;
+phrases may be 1-100 characters and must be quoted if they contain spaces. The
+library holds up to 50 global triggers. New triggers are enabled with a 30-second
+cooldown. Templates support all shared response variables and up to 4000 characters.
+
+Matching is case-insensitive and uses whole-word/phrase boundaries, just like
+local triggers. Command-prefixed chat, bot messages and foreign Shared Chat messages
+are excluded by the existing receive path. Cooldowns are separate per linked
+stream and global/local trigger scope. Definitions persist in Red Config and apply
+immediately to current and future linked streams. Variables and counters use the
+receiving stream's context. Implicit counters use the trigger name, so matching
+counter names can intentionally share totals within a stream.
+
+Global and local triggers are independent: a local trigger with the same name does
+not override the global one, and if both phrases match, both may respond. Pausing
+a bridge pauses both scopes. Editing, disabling, removing or replacing a global
+trigger invalidates its queued older messages before delivery. Per-stream triggers
+remain managed separately through `.twitchtrigger` with the existing staff access.
