@@ -60,6 +60,9 @@ def requirement(obj):
         "user_permissions": user,
         "bot_permissions": bot,
         "checks": check_names(getattr(obj, "checks", [])),
+        "guild_only_check": any("guild_only" in n for n in check_names(getattr(obj, "checks", []))),
+        "dm_only_check": any("dm_only" in n for n in check_names(getattr(obj, "checks", []))),
+        "nsfw_check": any("nsfw" in n for n in check_names(getattr(obj, "checks", []))),
         "red_overridable_checks": check_names(getattr(req, "checks", [])),
     }
 
@@ -69,6 +72,15 @@ def prefix_permission(command):
     cog = getattr(command, "cog", None)
     evidence = ([requirement(cog)] if cog is not None else []) + [requirement(n) for n in nodes]
     levels = [x["declared_level"] for x in evidence if x["declared_level"] in GROUPS]
+    # Recognize the exact decorators in our TwitchBridge permission module.
+    for n in nodes:
+        for check in getattr(n, "checks", []):
+            if getattr(check, "__module__", "").endswith("twitchbridge.permissions"):
+                name = getattr(check, "__qualname__", "")
+                if name == "staff_only.<locals>.predicate":
+                    levels.append("moderator")
+                elif name == "admin_only.<locals>.predicate":
+                    levels.append("administrator")
     minimum = max(levels, key=GROUPS.index) if levels else None
     custom = any(x["checks"] or x["red_overridable_checks"] or x["user_permissions"] for x in evidence)
     # Red privilege and Discord permission checks can be alternatives, not always AND.
@@ -106,7 +118,7 @@ def prefix_record(command):
         "arguments": params,
         "hidden":    command.hidden,
         "enabled": command.enabled,
-        "group": bool(getattr(command, "commands", [])),
+        "group": hasattr(command, "commands"),
         "has_hybrid_application_command": getattr(command, "app_command", None) is not None,
         "permissions": prefix_permission(command),
     }
