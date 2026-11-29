@@ -14,7 +14,7 @@ GROUPS = ["everyone", "moderator", "administrator", "guild_owner", "bot_owner"]
 
 
 def label(obj):
-    if obj is None:
+    if obj is None or obj is inspect.Parameter.empty:
         return None
     return getattr(obj, "__qualname__", getattr(obj, "name", str(obj)))
 
@@ -88,7 +88,7 @@ def prefix_record(command):
     for name, p in command.clean_params.items():
         required = getattr(p, "required", p.default is inspect.Parameter.empty)
         params.append({
-            "name": name, "kind": p.kind.name, "required": required,
+            "name": name, "kind": getattr(p.kind, "name", str(p.kind)), "required": required,
             "annotation": label(p.annotation), "converter": label(getattr(p, "converter", None)),
             "default": default_value(p.default),
             "description": getattr(p, "description", None),
@@ -187,7 +187,9 @@ class CommandExport(commands.Cog):
         scopes = [(None, "global")] + [(g, str(g.id)) for g in self.bot.guilds]
         for guild, scope in scopes:
             try:
-                for c in tree.walk_commands(guild=guild):
+                for c in [*tree.walk_commands(guild=guild),
+                          *tree.walk_commands(guild=guild, type=discord.AppCommandType.user),
+                          *tree.walk_commands(guild=guild, type=discord.AppCommandType.message)]:
                     try:
                         records.append(slash_record(c, scope))
                     except Exception as exc:
@@ -218,6 +220,26 @@ class CommandExport(commands.Cog):
                                         "permissions": {"classification": "review_required"}})
                 except Exception as exc:
                     errors.append({"source": "CustomCommands", "scope": scope, "error_type": type(exc).__name__})
+        bridge = self.bot.get_cog("TwitchBridge")
+        if bridge:
+            # Read specific command maps only, not OAuth or account data.
+            for guild, scope in scopes:
+                try:
+                    config = bridge.config if guild is None else bridge.config.guild(guild)
+                    definitions = await (config.global_commands() if guild is None else config.custom_commands())
+                    for name, entry in definitions.items():
+                        if not isinstance(entry, dict):
+                            continue
+                        records.append({"platform": "twitch_dynamic", "scope": scope,
+                                        "cog": "TwitchBridge", "command": name,
+                                        "configured_platform": entry.get("platform"),
+                                        "aliases": entry.get("aliases", []),
+                                        "description": None, "arguments": None,
+                                        "permissions": {"classification": "configured_only",
+                                                        "configured_level": entry.get("permission")}})
+                except Exception as exc:
+                    errors.append({"source": "TwitchBridge", "scope": scope,
+                                   "error_type": type(exc).__name__})
         if selected:
             records = [r for r in records if (r.get("cog") or "").casefold() == selected.casefold()]
             if not records:
@@ -230,7 +252,7 @@ class CommandExport(commands.Cog):
             "limitations": [
                 "Only loaded and locally registered commands are inventoried.",
                 "Application tree entries are local definitions; remote sync status is not verified.",
-                "Listener-driven commands require adapters; TwitchBridge is not inventoried by this version.",
+                "Listener-driven commands require adapters; TwitchBridge custom command names are included, but its built-in Twitch chat commands are not automatically discovered.",
                 "Descriptions are declared docs, not verified behavior; absent documentation is null.",
                 "Permissions are declarative evidence, not effective authorization tests.",
                 "Tag and custom command responses are intentionally excluded."
