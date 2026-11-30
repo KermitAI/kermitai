@@ -1581,3 +1581,59 @@ not override the global one, and if both phrases match, both may respond. Pausin
 a bridge pauses both scopes. Editing, disabling, removing or replacing a global
 trigger invalidates its queued older messages before delivery. Per-stream triggers
 remain managed separately through `.twitchtrigger` with the existing staff access.
+
+### Saved automatic shoutouts
+
+This module is independent of `twitchfirst`, streak greetings and manual `!so`.
+Settings and saved/blacklisted Twitch account IDs are scoped to each broadcaster.
+Discord moderators and above configure it in the linked server:
+```
+.twitchautoso message Go follow {target}! They were recently playing {targetgame} at {targeturl}
+.twitchautoso raiders true
+.twitchautoso enabled true
+.twitchautoso status
+.twitchautoso message
+.twitchautoso add username
+.twitchautoso remove username
+.twitchautoso blacklist username
+.twitchautoso unblacklist username
+.twitchautoso list
+.twitchautoso blacklistlist
+```
+It defaults to disabled; saving raiders defaults to true once the module is enabled.
+Incoming raiders are saved automatically, without requiring channel-event alert
+messages to be enabled. The event supervisor keeps a raid subscription active
+for this module alone, using the existing broadcaster authorization. It does not
+import historical raids. Saved identities use Twitch user IDs; login/display names
+are updated when listed accounts chat. Each list holds up to 1000 accounts.
+
+Twitch moderator/Lead Moderator/broadcaster commands:
+```
+!addso username
+!removeso username
+!delso username
+!blacklistso username
+!unblacklistso username
+!listblacklistso [page]
+```
+Everyone can view the public saved list using `!listso [page]`. Twitch lists send
+one page at a time with a five-second shared per-command cooldown. The configured
+Twitch prefix applies. Discord `remove` also has a `delete` alias.
+
+A saved user receives one automated shoutout on their first qualifying chat
+message per live stream. This works when `twitchfirst` and streak tracking are
+disabled. The receipt survives cog reloads and repeated raids do not reset it.
+Shared variables work: `{user}` is the listed account's display name, `{target}`
+mentions that account, `{url}`/`{targeturl}` link to their channel, and
+`{targetgame}`/`{usergame}` read that account's currently configured category.
+`{game}` remains the linked broadcaster's category. Other shared variables,
+choices, counters and URL/time/weather expressions are supported.
+
+Blacklisting removes an account from the saved list, prevents manual/raid re-adds,
+and blocks queued auto-shoutouts. Removing alone allows a future raid to add them
+again. Unblacklisting does not add them back automatically. Blacklists affect this
+module, not manual `!so`, custom commands, or unrelated greetings. Configuring a
+new message, removing a user, disabling the module or changing the blacklist
+invalidates queued auto-shoutouts. Queue limits/live-session checks still apply;
+receipts are stored before queueing, so failed delivery is not repeatedly retried.
+Saved lists and blacklist settings persist until changed by authorized staff.

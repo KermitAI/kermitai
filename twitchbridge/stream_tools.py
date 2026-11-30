@@ -60,6 +60,8 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
                 or time.monotonic() - payload["received"] > 60):
             return False
         kind = payload["kind"]
+        if kind == "autoso" and not self._autoso_allowed(cfg, payload):
+            return False
         if kind == "ad":
             schedule = self.ad_cache.get(payload["guild_id"], {})
             return (cfg.get("ad_settings", {}).get("enabled") and payload["guild_id"] not in self.ad_pending
@@ -111,7 +113,8 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
                         continue
                     extra.update(ad_seconds=max(1, math.ceil(item["ad_at"] - time.time())), ad_duration=self.ad_cache[gid].get("duration", 0))
                 text = await self._render_shared(gid, item["template"], user=item.get("user", ""), args=item.get("args", ""),
-                    source=item["name"], twitch_id=item.get("twitch_id"), login=item.get("login"), extra=extra, truncate=True)
+                    source=item["name"], twitch_id=item.get("twitch_id"), login=item.get("login"), extra=extra, truncate=True,
+                    target_identity=item.get("target_identity"))
                 await self._send_twitch(gid, text, expected_broadcaster=item["broadcaster_id"],
                     announcement=item["kind"] == "ad" and cfg["ad_settings"].get("mode") == "announcement", automation_guard=item)
                 self.tool_status[gid] = f"Last {item['kind']} message sent"

@@ -126,7 +126,9 @@ class ChannelEventsMixin:
     async def _event_token(self, guild_id, broadcaster_id):
         async with self.settings_lock:
             cfg = await self.config.guild_from_id(guild_id).all()
-            if not cfg["enabled"] or cfg["broadcaster_id"] != broadcaster_id or not cfg.get("channel_events", {}).get("enabled"):
+            if (not cfg["enabled"] or cfg["broadcaster_id"] != broadcaster_id
+                    or not (cfg.get("channel_events", {}).get("enabled") or
+                            (cfg.get("autoso_settings", {}).get("enabled") and cfg.get("autoso_settings", {}).get("raiders", True)))):
                 raise BridgeError("Channel events are paused or the broadcaster changed.")
             # Broadcaster tokens also serve role sync, but these sockets are separate
             # from bot-authorized chat sockets and cannot interrupt chat reception.
@@ -141,15 +143,17 @@ class ChannelEventsMixin:
                 desired = {}
                 for gid, cfg in configs.items():
                     settings = cfg.get("channel_events", {})
-                    kinds = tuple(kind for kind in EVENTS if settings.get("types", {}).get(kind, True))
+                    auto = cfg.get("autoso_settings", {})
+                    save_raids = auto.get("enabled") and auto.get("raiders", True)
+                    kinds = tuple(kind for kind in EVENTS if (settings.get("enabled") and settings.get("types", {}).get(kind, True)) or (kind == "raid" and save_raids))
                     guild = self.bot.get_guild(gid)
-                    active = (cfg["enabled"] and cfg["broadcaster_id"] and settings.get("enabled") and kinds and guild is not None)
+                    active = (cfg["enabled"] and cfg["broadcaster_id"] and kinds and guild is not None)
                     if active and await self.bot.cog_disabled_in_guild(self, guild):
                         active = False
                     if active:
                         auth = cfg.get("role_auth", {})
                         signature = (cfg["broadcaster_id"], kinds, settings.get("revision", 0),
-                                     auth.get("client_id"), auth.get("user_id"), tuple(sorted(auth.get("scopes", []))))
+                                     auth.get("client_id"), auth.get("user_id"), tuple(sorted(auth.get("scopes", []))), bool(save_raids))
                         desired[gid] = signature
                     else:
                         self.event_connections[gid] = "Paused or no event types enabled"
@@ -292,6 +296,8 @@ class ChannelEventsMixin:
             guild_id, broadcaster_id, revision, kind, received, event = await self.event_queue.get()
             try:
                 cfg = await self.config.guild_from_id(guild_id).all()
+                if kind == "raid" and cfg["broadcaster_id"] == broadcaster_id and time.monotonic() - received <= MAX_EVENT_AGE:
+                    await self._autoso_raid(guild_id, broadcaster_id, event)
                 if cfg["broadcaster_id"] != broadcaster_id or not self._event_delivery_allowed(cfg, revision, kind, received):
                     self._event_count(guild_id, "dropped")
                     continue

@@ -211,6 +211,7 @@ class ResponseToolsMixin(ExtraVariablesMixin):
         streak = cfg.get("streak_settings", {})
         if not cfg["enabled"] or cfg["broadcaster_id"] != broadcaster_id:
             return
+        await self._record_autoso(guild_id, broadcaster_id, event)
         await self._record_owner_greeting(guild_id, broadcaster_id, event)
         if not (first.get("enabled") or streak.get("enabled")):
             return

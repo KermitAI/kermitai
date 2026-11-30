@@ -1,6 +1,7 @@
 from .twitchbridge import TwitchBridge
 
 __red_end_user_data_statement__ = (
+    "Stores broadcaster-scoped auto-shoutout account IDs, usernames/display names, stream receipts, blacklists and templates; these configured lists are managed by staff. "
     "Stores the owner-selected Twitch ID and last-known login for owner-only commands, broadcaster IDs, usernames, bot and broadcaster role-sync OAuth tokens, "
     "Discord destination and role IDs, verified per-server Discord/Twitch member links, "
     "link timestamps, linking panel IDs, automation settings, to-do text, counters, "

@@ -21,6 +21,7 @@ from .ads import AD_DEFAULTS
 from .channel_edit import ChannelEditMixin, CHANNEL_COMMANDS
 from .global_commands import GlobalCommandsMixin
 from .global_triggers import GlobalTriggersMixin
+from .auto_shoutouts import AutoShoutoutsMixin, AUTOSO_DEFAULTS, AUTOSO_COMMANDS
 from .quotes import QuotesMixin, QUOTE_DEFAULTS
 from .personal_tools import PersonalToolsMixin, OWNER_GREETING, COUNTDOWN_DEFAULTS
 
@@ -30,7 +31,7 @@ SOCKET = "wss://eventsub.wss.twitch.tv/ws"
 SCOPES = " ".join(sorted(BOT_SCOPES))
 
 
-class TwitchBridge(GlobalTriggersMixin, PersonalToolsMixin, QuotesMixin, GlobalCommandsMixin, ChannelEditMixin, StreamToolsMixin, ChannelEventsMixin, CommunityMixin, commands.Cog):
+class TwitchBridge(AutoShoutoutsMixin, GlobalTriggersMixin, PersonalToolsMixin, QuotesMixin, GlobalCommandsMixin, ChannelEditMixin, StreamToolsMixin, ChannelEventsMixin, CommunityMixin, commands.Cog):
     """Connect Twitch broadcasters to Discord servers (bot owner only)."""
 
     def __init__(self, bot):
@@ -45,7 +46,7 @@ class TwitchBridge(GlobalTriggersMixin, PersonalToolsMixin, QuotesMixin, GlobalC
                                    link_panel={}, link_panel_label="Link Twitch account",
                                    link_panel_text="Link your Twitch account to receive your server roles.",
                                    channel_events=copy.deepcopy(EVENT_DEFAULTS), automation_revision=0,
-                                   stream_timer_notices={}, countdown_settings=copy.deepcopy(COUNTDOWN_DEFAULTS), quote_settings=copy.deepcopy(QUOTE_DEFAULTS), timers={}, chat_triggers={}, response_counters={}, game_counters=[], todo_items=[], todo_permission="moderator",
+                                   autoso_settings=copy.deepcopy(AUTOSO_DEFAULTS), auto_shoutouts={}, stream_timer_notices={}, countdown_settings=copy.deepcopy(COUNTDOWN_DEFAULTS), quote_settings=copy.deepcopy(QUOTE_DEFAULTS), timers={}, chat_triggers={}, response_counters={}, game_counters=[], todo_items=[], todo_permission="moderator",
                                    ad_settings=copy.deepcopy(AD_DEFAULTS), ad_notices={}, ad_warning_pause_until=0,
                                    first_message=copy.deepcopy(FIRST_DEFAULTS), streak_settings=copy.deepcopy(STREAK_DEFAULTS),
                                    stream_session={}, viewer_data={})
@@ -750,6 +751,12 @@ class TwitchBridge(GlobalTriggersMixin, PersonalToolsMixin, QuotesMixin, GlobalC
                     continue
                 if parsed[0] in PUBLIC_COMMAND_LIST:
                     await self._public_command_list(guild_id, broadcaster_id)
+                    continue
+                if parsed[0] in AUTOSO_COMMANDS:
+                    try:
+                        await self._autoso_twitch(guild_id, broadcaster_id, event, *parsed)
+                    except (BridgeError, ValueError) as exc:
+                        await self._send_twitch(guild_id, str(exc), expected_broadcaster=broadcaster_id)
                     continue
                 if parsed[0] == "timer":
                     try:
