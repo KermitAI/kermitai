@@ -1,0 +1,15 @@
+{
+  "author": [
+    "LadyLeigh"
+  ],
+  "name": "CommandExport",
+  "short": "Private command metadata exporter",
+  "description": "Export registered Red and Discord application command metadata.",
+  "install_msg": "Run [p]commandexport to receive a private command inventory.",
+  "requirements": [],
+  "tags": [
+    "utility",
+    "owner"
+  ],
+  "end_user_data_statement": "This cog does not persist user data."
+}
