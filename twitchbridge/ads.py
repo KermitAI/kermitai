@@ -1,5 +1,6 @@
 """Twitch-owned ad schedules and explicitly requested ad operations."""
 import asyncio
+import hashlib
 import math
 import time
 from datetime import datetime
@@ -59,7 +60,7 @@ class AdsMixin:
 
     async def _tick_ad_end(self, gid, cfg, stream):
         settings = cfg.get("ad_settings", {})
-        if not settings.get("end_enabled") or not stream:
+        if not settings.get("end_enabled") or not settings.get("end_message", AD_DEFAULTS["end_message"]) or not stream:
             return
         state = self.ad_break_cache.get(gid, cfg.get("ad_break", {}))
         bid = cfg["broadcaster_id"]
@@ -150,13 +151,43 @@ class AdsMixin:
     async def _reserve_ad_notice(self, gid, at, lead):
         async with self._tool_lock(gid):
             group = self.config.guild_from_id(gid)
-            notices = await group.ad_notices()
-            bid = (await group.all())["broadcaster_id"]
-            key = f"{bid}:{at}"
-            if notices.get("at") != key:
-                notices = {"at": key, "leads": []}
-            if lead in notices["leads"]:
+            cfg = await group.all()
+            notices = cfg.get("ad_notices", {})
+            bid = cfg["broadcaster_id"]
+            key = f"{bid}:{float(at):.6f}".rstrip("0").rstrip(".")
+            history = notices.get("history", {})
+            # Migrate the old single-break receipt, normalizing int/float timestamps.
+            previous = notices.get("at")
+            if previous:
+                old_bid, _, old_at = previous.rpartition(":")
+                try:
+                    previous = f"{old_bid}:{float(old_at):.6f}".rstrip("0").rstrip(".")
+                except ValueError:
+                    pass
+                history.setdefault(previous, list(notices.get("leads", [])))
+            leads = history.setdefault(key, [])
+            if lead in leads:
                 return False
-            notices["leads"].append(lead)
+            leads.append(lead)
+            while len(history) > 16:
+                history.pop(next(iter(history)))
+            notices.update(at=key, leads=leads, history=history)
+            await group.ad_notices.set(notices)
+            return True
+
+    async def _reserve_final_ad_text(self, gid, bid, text):
+        """Suppress identical final warnings across small schedule shifts/reloads."""
+        async with self._tool_lock(gid):
+            group = self.config.guild_from_id(gid)
+            cfg = await group.all()
+            if not cfg["enabled"] or cfg["broadcaster_id"] != bid:
+                return False
+            notices = cfg.get("ad_notices", {})
+            recent = notices.get("recent_final", {})
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            now = time.time()
+            if recent.get("broadcaster_id") == bid and recent.get("text_hash") == digest and 0 <= now - recent.get("time", 0) < 5:
+                return False
+            notices["recent_final"] = {"broadcaster_id": bid, "text_hash": digest, "time": now}
             await group.ad_notices.set(notices)
             return True

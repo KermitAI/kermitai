@@ -31,6 +31,7 @@ class AdMessageTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         fixtures.StreamToolsTests.setUp(self)
         self.ctx = types.SimpleNamespace(guild=self.guild, send=AsyncMock())
+        self.cog.events_wakeup = asyncio.Event()
 
     async def test_set_view_clear_override_preserves_other_leads_and_default(self):
         original = self.cfg["ad_settings"]["message"]
@@ -84,3 +85,69 @@ class AdMessageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.ctx.send.call_args.args[0], "New default")
         await self.cog.ads_messages(self.ctx)
         self.assertIn("inactive lead", " ".join(call.args[0] for call in self.ctx.send.call_args_list))
+
+    async def test_clearing_default_silences_unconfigured_leads_but_keeps_custom(self):
+        self.cfg["ad_settings"].update(enabled=True, leads=[300, 60, 1], lead_messages={"60": "Custom minute warning"})
+        await self.cog.ads_clear_message(self.ctx)
+        self.assertEqual(self.cfg["ad_settings"]["message"], "")
+        self.assertEqual(self.cfg["ad_settings"]["lead_messages"], {"60": "Custom minute warning"})
+        self.cog.tool_configs = {1: self.cfg}
+        self.cog.ad_cache[1] = {"broadcaster_id": "stream", "next_ad_at": time.time() + 250, "fetched": time.monotonic()}
+        await self.cog._tick_tools()
+        self.assertEqual(self.cog.tool_queue.qsize(), 0)
+        self.cog.ad_cache[1]["next_ad_at"] = time.time() + 50
+        await self.cog._tick_tools()
+        self.assertEqual(self.cog.tool_queue.get_nowait()[2]["template"], "Custom minute warning")
+        await self.cog.ads_clear_lead_message(self.ctx, 60)
+        self.cog.ad_cache[1]["next_ad_at"] = time.time() + 49
+        await self.cog._tick_tools()
+        self.assertEqual(self.cog.tool_queue.qsize(), 0)
+
+    async def test_cleared_default_views_and_restoring_default(self):
+        await self.cog.ads_clear_message(self.ctx)
+        await self.cog.ads_message(self.ctx)
+        self.assertIn("cleared", self.ctx.send.call_args.args[0])
+        await self.cog.ads_lead_message(self.ctx, 300)
+        self.assertIn("will not post", self.ctx.send.call_args.args[0])
+        await self.cog.ads_messages(self.ctx)
+        self.assertIn("[silent; no message]", " ".join(call.args[0] for call in self.ctx.send.call_args_list))
+        await self.cog.ads_message(self.ctx, message="Restored")
+        self.assertEqual(M(self.cfg["ad_settings"], 300), "Restored")
+
+    async def test_muted_lower_lead_does_not_suppress_a_custom_lead(self):
+        self.cfg["ad_settings"].update(enabled=True, leads=[60, 1], message="", lead_messages={"60": "Custom"})
+        self.cog.ad_cache[1] = {"broadcaster_id": "stream", "next_ad_at": 1001, "fetched": time.monotonic()}
+        self.cog._enqueue_tool(1, "stream", "ad", "ads", "Custom", lead=60, ad_at=1001, revision=0)
+        item = self.cog.tool_queue.get_nowait()[2]
+        with patch.object(A["time"], "time", return_value=1000.5):
+            self.assertTrue(self.cog._tool_guard_allowed(self.cfg, item))
+
+    async def test_clear_end_message_disables_and_requires_new_message_to_reenable(self):
+        self.cfg["ad_settings"]["end_enabled"] = True
+        await self.cog.ads_clear_end_message(self.ctx)
+        self.assertEqual(self.cfg["ad_settings"]["end_message"], "")
+        self.assertFalse(self.cfg["ad_settings"]["end_enabled"])
+        await self.cog.ads_end_enabled(self.ctx, True)
+        self.assertFalse(self.cfg["ad_settings"]["end_enabled"])
+        self.assertIn("Set an ad-finished message", self.ctx.send.call_args.args[0])
+        await self.cog.ads_end_message(self.ctx, message="Welcome back!")
+        await self.cog.ads_end_enabled(self.ctx, True)
+        self.assertTrue(self.cfg["ad_settings"]["end_enabled"])
+
+    async def test_reset_restores_defaults_preserves_auth_and_duplicate_protection(self):
+        self.cfg["ad_settings"].update(enabled=True, end_enabled=True, mode="announcement",
+            leads=[60, 1], message="", lead_messages={"60": "Custom"})
+        self.cfg["ad_notices"] = {"at": "stream:100", "leads": [1]}
+        self.cfg["ad_break"] = {"broadcaster_id": "stream", "start": 100, "claimed": False}
+        self.cog.ad_break_cache[1] = copy.deepcopy(self.cfg["ad_break"])
+        old_first = copy.deepcopy(self.cfg["first_message"])
+        old_auth = copy.deepcopy(self.cfg["role_auth"])
+        await self.cog.ads_reset(self.ctx)
+        self.assertEqual(self.cfg["ad_settings"], A["AD_DEFAULTS"])
+        self.assertEqual(self.cfg["ad_break"], {})
+        self.assertNotIn(1, self.cog.ad_break_cache)
+        self.assertEqual(self.cfg["ad_notices"], {"at": "stream:100", "leads": [1]})
+        self.assertEqual(self.cfg["first_message"], old_first)
+        self.assertEqual(self.cfg["role_auth"], old_auth)
+        self.assertTrue(self.cog.events_wakeup.is_set())
+        self.cog._request.assert_not_awaited()

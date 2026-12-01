@@ -1706,3 +1706,66 @@ This is an estimated end of the channel's mid-roll break, not proof that every
 viewer has finished their ads; Twitch notes viewers can start seeing ads later
 than the reported break start. It does not track individual pre-roll ads.
 [Official Twitch event documentation](https://dev.twitch.tv/docs/eventsub/reference/channel#channel-ad-break-begin).
+
+### Final ad warning duplicate protection
+
+Queued larger warning leads are discarded when a nearer configured lead has
+already become due, preventing delayed earlier messages from competing with the
+one-second warning. Warning receipts retain the last 16 scheduled breaks rather
+than resetting when the next-ad timestamp changes, and equivalent integer/float
+timestamps share receipts. Legacy receipt settings migrate on use.
+
+At the actual send point, identical final-warning text for the same broadcaster
+is suppressed for five seconds. A text hash and timestamp persist in Red Config,
+so a small schedule shift or cog reload does not immediately repeat the same final
+message. This check only applies to ad warnings at their final second or with the
+one-second lead; normal earlier warnings and ad-finished messages remain separate.
+No warning settings need to be reconfigured for this fix.
+
+### Clear ad defaults or reset Paimon ad configuration
+
+Discord moderator+ commands:
+```
+.twitchads clearmessage
+.twitchads clearendmessage
+.twitchads reset
+```
+`clearmessage` explicitly clears the advance-warning default. Only active leads
+with a custom `leadmessage` then post; other leads stay silent. Their custom
+messages, lead configuration and enable state are kept. Use `twitchads message
+<text>` to restore a default. `clearleadmessage` removes a custom override, falling
+back to the default if present or silence if the default has been cleared.
+Message-view commands display the cleared/silent state rather than restoring a
+built-in fallback.
+
+`clearendmessage` clears the completion message and disables completion notices.
+Set a new `endmessage` before enabling them again.
+
+`reset` restores this server's Paimon ad settings to factory defaults: warnings
+and completion messages disabled, lead 300 seconds, standard default messages,
+chat mode, no per-lead overrides and no separate completion-mode override. It
+clears pending completion state and invalidates queued automations. It does not
+change Twitch Ads Manager, broadcaster linking/authorization, other features,
+actual Twitch cooldowns/snoozes or recent duplicate-warning receipts. Saved
+duplicate protection is retained to avoid repeating a warning if re-enabled in
+the same break. This is a configuration reset, not a request to run/reset ads.
+
+### Recurring timer reliability and diagnostics
+
+Recurring timer deadlines no longer use the shared automation-settings revision.
+Editing ad warnings, triggers, greetings or streak settings therefore does not
+restart a long recurring timer or invalidate its otherwise unchanged queued
+message. Message-only timer edits preserve its countdown. Changing its interval,
+enabled state, live-only or per-stream mode resets that timer's deadline rather
+than resetting other timers. Queue guards still reject changed/deleted/disabled
+timers, stale routes, ended streams and expired messages.
+
+Discord moderator+ diagnostics:
+```
+.twitchtimer status uptime
+.twitchtimer status
+```
+Status reports the interval/mode, next deadline or live-stream wait reason, last
+queue/send outcome, time since the last successful send, and any recent delivery
+error. Runtime status and ordinary recurring countdowns restart when the cog/bot
+reloads; per-stream schedules retain their existing stream-start behavior.

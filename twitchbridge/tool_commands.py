@@ -1,4 +1,7 @@
 """Discord setup commands for broadcaster stream tools."""
+import copy
+import time
+from datetime import datetime
 import discord
 from redbot.core import commands
 from .errors import BridgeError
@@ -99,7 +102,7 @@ class ToolCommandsMixin:
                 if message is not None:
                     data[name]["message"] = message
             await self._edit_tools(ctx.guild, "timers", change)
-            await ctx.send(f"Timer `{name}` updated. Enabled and live-only settings were kept; scheduling restarts from the saved interval.")
+            await ctx.send(f"Timer `{name}` updated. Enabled and live-only settings were kept. Interval/mode changes restart this timer; message-only edits keep its countdown.")
         except ValueError as exc:
             await ctx.send(str(exc))
 
@@ -132,6 +135,50 @@ class ToolCommandsMixin:
                 await ctx.send(text[offset:offset + 1800], allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
         except ValueError as exc:
             await ctx.send(str(exc))
+
+    @twitchtimer.command(name="status")
+    async def timer_status(self, ctx, name: str = ""):
+        """Show current scheduling and the last delivery result for saved timers."""
+        cfg = await self.config.guild(ctx.guild).all()
+        timers = cfg.get("timers", {})
+        if name:
+            name = name.lower()
+            if name not in timers:
+                await ctx.send("Timer not found.")
+                return
+            timers = {name: timers[name]}
+        info = self.stream_cache.get(ctx.guild.id, {})
+        stream = info.get("stream") if info.get("broadcaster_id") == cfg["broadcaster_id"] and time.monotonic() - info.get("fetched", 0) < 60 else None
+        if not timers:
+            await ctx.send("No timers configured.")
+            return
+        for timer_name, timer in sorted(timers.items()):
+            if not cfg["enabled"]:
+                schedule = "Bridge disabled"
+            elif not timer.get("enabled"):
+                schedule = "Timer disabled"
+            elif (timer.get("live_only", True) or timer.get("per_stream", False)) and not stream:
+                schedule = "Waiting for a live stream/fresh stream information"
+            elif timer.get("per_stream", False):
+                attempted = timer_name in cfg.get("stream_timer_notices", {}).get(cfg["broadcaster_id"], {}).get(stream["id"], [])
+                if attempted:
+                    schedule = "Already attempted this stream"
+                else:
+                    try:
+                        due = datetime.fromisoformat(stream["started_at"].replace("Z", "+00:00")).timestamp() + timer["seconds"]
+                        schedule = f"Due in {max(0, int(due - time.time()))}s from stream-start schedule"
+                    except (KeyError, ValueError, TypeError):
+                        schedule = "Waiting for stream start time"
+            else:
+                session = stream["id"] if timer.get("live_only", True) else None
+                due = self.timer_due.get((ctx.guild.id, cfg["broadcaster_id"], timer_name, session, timer["seconds"]))
+                schedule = f"Due in {max(0, int(due - time.monotonic()))}s" if due is not None else "Waiting for scheduler to initialize"
+            health = self.timer_health.get((ctx.guild.id, timer_name), {})
+            sent = f"{max(0, int(time.time() - health['last_sent']))}s ago" if health.get("last_sent") else "Not recorded since cog load"
+            text = f"{timer_name}: {timer['seconds']}s | per_stream={timer.get('per_stream', False)} | {schedule} | Last result: {health.get('status', 'Not attempted')} | Last sent: {sent}"
+            if health.get("error"):
+                text += " | Error: " + health["error"]
+            await ctx.send(text[:1800], allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
 
     @twitchtimer.command(name="perstream")
     async def timer_perstream(self, ctx, name: str, enabled: bool):
@@ -304,7 +351,7 @@ class ToolCommandsMixin:
     async def ads_message(self, ctx, *, message: str = None):
         if message is None:
             settings = await self.config.guild(ctx.guild).ad_settings()
-            text = settings.get("message", AD_DEFAULTS["message"])
+            text = settings.get("message", AD_DEFAULTS["message"]) or "Default ad warning cleared; only leads with custom messages will post."
             for offset in range(0, len(text), 1800):
                 await ctx.send(text[offset:offset + 1800], allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
             return
@@ -324,7 +371,7 @@ class ToolCommandsMixin:
         if message is None:
             settings = await self.config.guild(ctx.guild).ad_settings()
             label = "custom" if str(seconds) in settings.get("lead_messages", {}) else "default fallback"
-            text = f"{seconds}s ({label}): " + ad_message(settings, seconds)
+            text = f"{seconds}s ({label}): " + (ad_message(settings, seconds) or "No message; this lead will not post.")
             for offset in range(0, len(text), 1800):
                 await ctx.send(text[offset:offset + 1800], allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
             return
@@ -343,27 +390,55 @@ class ToolCommandsMixin:
             await ctx.send("Choose a lead time from 1-300 seconds.")
             return
         await self._edit_tools(ctx.guild, "ad_settings", lambda settings: settings.setdefault("lead_messages", {}).pop(str(seconds), None))
-        await ctx.send(f"The {seconds}s lead now uses the default ad message.")
+        await ctx.send(f"The {seconds}s lead now uses the default ad message, or stays silent if the default is cleared.")
 
     @twitchads.command(name="messages")
     async def ads_messages(self, ctx):
         settings = await self.config.guild(ctx.guild).ad_settings()
-        lines = ["Default: " + settings.get("message", AD_DEFAULTS["message"]),
+        lines = ["Default: " + (settings.get("message", AD_DEFAULTS["message"]) or "[cleared]"),
                  f"Ad-finished (enabled={settings.get('end_enabled', False)}): "
-                 + settings.get("end_message", AD_DEFAULTS["end_message"])]
+                 + (settings.get("end_message", AD_DEFAULTS["end_message"]) or "[cleared]")]
         leads = set(settings.get("leads", [300])) | {int(key) for key in settings.get("lead_messages", {})}
         for seconds in sorted(leads, reverse=True):
             custom = str(seconds) in settings.get("lead_messages", {})
             label = "custom" if custom else "default fallback"
             if seconds not in settings.get("leads", [300]):
                 label += "; inactive lead"
-            lines.append(f"{seconds}s ({label}): " + ad_message(settings, seconds))
+            lines.append(f"{seconds}s ({label}): " + (ad_message(settings, seconds) or "[silent; no message]"))
         for line in lines:
             for offset in range(0, len(line), 1800):
                 await ctx.send(line[offset:offset + 1800], allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
 
+    @twitchads.command(name="clearmessage")
+    async def ads_clear_message(self, ctx):
+        await self._edit_tools(ctx.guild, "ad_settings", lambda settings: settings.update(message=""))
+        await ctx.send("Default ad warning cleared. Only enabled leads with custom messages will post.")
+
+    @twitchads.command(name="clearendmessage")
+    async def ads_clear_end_message(self, ctx):
+        await self._edit_tools(ctx.guild, "ad_settings", lambda settings: settings.update(end_message="", end_enabled=False))
+        self.events_wakeup.set()
+        await ctx.send("Ad-finished message cleared and completion notifications disabled.")
+
+    @twitchads.command(name="reset")
+    async def ads_reset(self, ctx):
+        """Reset this linked broadcaster's Paimon ad settings, not Twitch Ads Manager."""
+        async with self.settings_lock:
+            async with self._tool_lock(ctx.guild.id):
+                group = self.config.guild(ctx.guild)
+                await group.ad_settings.set(copy.deepcopy(AD_DEFAULTS))
+                await group.ad_break.set({})
+                await self._invalidate_tools_locked(group)
+                self.ad_break_cache.pop(ctx.guild.id, None)
+        self.events_wakeup.set()
+        await ctx.send("Paimon TwitchAds settings reset for this server: advance and completion alerts disabled, lead 300s, default messages restored, chat mode and no custom lead messages. Twitch's ad schedule, authorization and duplicate/cooldown protection were kept.")
+
     @twitchads.command(name="endenabled")
     async def ads_end_enabled(self, ctx, enabled: bool):
+        settings = await self.config.guild(ctx.guild).ad_settings()
+        if enabled and not settings.get("end_message", AD_DEFAULTS["end_message"]):
+            await ctx.send("Set an ad-finished message with twitchads endmessage before enabling it.")
+            return
         await self._edit_tools(ctx.guild, "ad_settings", lambda settings: settings.update(end_enabled=enabled))
         self.events_wakeup.set()
         await ctx.send("Ad-finished notifications enabled. Timing uses Twitch's actual ad-start event and duration." if enabled else "Ad-finished notifications disabled.")
@@ -372,7 +447,7 @@ class ToolCommandsMixin:
     async def ads_end_message(self, ctx, *, message: str = None):
         if message is None:
             settings = await self.config.guild(ctx.guild).ad_settings()
-            text = settings.get("end_message", AD_DEFAULTS["end_message"])
+            text = settings.get("end_message", AD_DEFAULTS["end_message"]) or "Ad-finished message cleared."
             for offset in range(0, len(text), 1800):
                 await ctx.send(text[offset:offset + 1800], allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
             return

@@ -698,6 +698,12 @@ class TwitchBridge(AutoShoutoutsMixin, GlobalTriggersMixin, PersonalToolsMixin, 
                     raise BridgeError("Countdown was cancelled or disabled before delivery.")
             if cfg["broadcaster_auth"].get("client_id") != client_id:
                 raise BridgeError("Authorize the broadcaster for this application first.")
+            if (automation_guard is not None and automation_guard.get("kind") == "ad"
+                    and (automation_guard["lead"] == 1 or automation_guard["ad_at"] - time.time() <= 1)):
+                if not await self._reserve_final_ad_text(guild_id, cfg["broadcaster_id"], text):
+                    raise BridgeError("Duplicate final ad warning suppressed.")
+                if not self._tool_guard_allowed(cfg, automation_guard):
+                    raise BridgeError("This ad warning expired before delivery.")
             if announcement:
                 if "moderator:manage:announcements" not in auth.get("scopes", []):
                     raise BridgeError("Announcements need approval. Run twitchset authbot again as Paimon's Twitch account.")
