@@ -5,7 +5,7 @@ import time
 from datetime import datetime
 import discord
 
-from .ads import AdsMixin, AD_DEFAULTS
+from .ads import AdsMixin, AD_DEFAULTS, ad_values, ad_message
 from .errors import BridgeError
 from .permissions import discord_access
 from .response_tools import ResponseToolsMixin, word_matches
@@ -30,6 +30,7 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
         self.timer_due, self.trigger_due, self.presence_seen = {}, {}, {}
         self.stream_timer_claimed = set()
         self.ad_cache, self.ad_locks, self.ad_retry_after = {}, {}, {}
+        self.ad_break_cache = {}
         self.ad_pending, self.ad_claimed = set(), set()
         self.ad_pause_until = {}
 
@@ -62,6 +63,13 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
         kind = payload["kind"]
         if kind == "autoso" and not self._autoso_allowed(cfg, payload):
             return False
+        if kind == "ad_end":
+            state = cfg.get("ad_break", {})
+            if (not cfg.get("ad_settings", {}).get("end_enabled")
+                    or state.get("broadcaster_id") != payload["broadcaster_id"]
+                    or state.get("start") != payload.get("break_start")
+                    or not 0 <= time.time() - payload["break_end"] <= 60):
+                return False
         if kind == "ad":
             schedule = self.ad_cache.get(payload["guild_id"], {})
             return (cfg.get("ad_settings", {}).get("enabled") and payload["guild_id"] not in self.ad_pending
@@ -111,12 +119,17 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
                         continue
                     if not await self._reserve_ad_notice(gid, item["ad_at"], item["lead"]):
                         continue
-                    extra.update(ad_seconds=max(1, math.ceil(item["ad_at"] - time.time())), ad_duration=self.ad_cache[gid].get("duration", 0))
+                    extra.update(ad_values(item["ad_at"] - time.time(), self.ad_cache[gid].get("duration", 0)))
+                if item["kind"] == "ad_end":
+                    extra.update(ad_values(1, item["break_duration"]))
+                    extra.update(ad_seconds=0, ad_minutes=0, ad_time="0s")
                 text = await self._render_shared(gid, item["template"], user=item.get("user", ""), args=item.get("args", ""),
                     source=item["name"], twitch_id=item.get("twitch_id"), login=item.get("login"), extra=extra, truncate=True,
                     target_identity=item.get("target_identity"))
                 await self._send_twitch(gid, text, expected_broadcaster=item["broadcaster_id"],
-                    announcement=item["kind"] == "ad" and cfg["ad_settings"].get("mode") == "announcement", automation_guard=item)
+                    announcement=(item["kind"] in ("ad", "ad_end") and
+                        ((cfg["ad_settings"].get("end_mode") or cfg["ad_settings"].get("mode")) if item["kind"] == "ad_end"
+                         else cfg["ad_settings"].get("mode")) == "announcement"), automation_guard=item)
                 self.tool_status[gid] = f"Last {item['kind']} message sent"
             except (BridgeError, ValueError, KeyError, TypeError) as exc:
                 self.tool_dropped += 1
@@ -127,7 +140,8 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
     async def _monitor_tools_guild(self, gid, cfg):
         try:
             needed = (any(t.get("enabled") for t in cfg.get("timers", {}).values()) or cfg.get("first_message", {}).get("enabled")
-                      or cfg.get("streak_settings", {}).get("enabled") or cfg.get("ad_settings", {}).get("enabled"))
+                      or cfg.get("streak_settings", {}).get("enabled") or cfg.get("ad_settings", {}).get("enabled")
+                      or cfg.get("ad_settings", {}).get("end_enabled"))
             if needed:
                 info = await self._stream_info(gid)
                 if info["stream"] and (cfg.get("first_message", {}).get("enabled") or cfg.get("streak_settings", {}).get("enabled")):
@@ -183,6 +197,7 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
             bid, rev = cfg["broadcaster_id"], cfg.get("automation_revision", 0)
             info = self.stream_cache.get(gid, {})
             stream = info.get("stream") if info.get("broadcaster_id") == bid and now - info.get("fetched", 0) < 60 else None
+            await self._tick_ad_end(gid, cfg, stream)
             for name, timer in cfg.get("timers", {}).items():
                 if not timer.get("enabled") or (timer.get("live_only", True) and stream is None):
                     continue
@@ -225,7 +240,7 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
                     # On late startup, send one timely warning rather than all missed thresholds.
                     lead = min(candidates)
                     self.ad_claimed.update((gid, bid, at, value) for value in candidates)
-                    self._enqueue_tool(gid, bid, "ad", "ads", cfg["ad_settings"].get("message", AD_DEFAULTS["message"]),
+                    self._enqueue_tool(gid, bid, "ad", "ads", ad_message(cfg["ad_settings"], lead),
                         priority=0, session=stream["id"], revision=rev, ad_at=at, lead=lead)
         if len(self.stream_timer_claimed) > 10000:
             active = {(gid, info.get("broadcaster_id"), info["stream"]["id"])

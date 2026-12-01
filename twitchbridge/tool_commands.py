@@ -5,6 +5,7 @@ from .errors import BridgeError
 from .permissions import staff_only, discord_access
 from .policy import template_text
 from .response_tools import tool_name
+from .ads import AD_DEFAULTS, ad_message
 
 
 class ToolCommandsMixin:
@@ -300,13 +301,95 @@ class ToolCommandsMixin:
         await ctx.send("Ad warning lead times saved. Very short warnings are best effort.")
 
     @twitchads.command(name="message")
-    async def ads_message(self, ctx, *, message: str):
+    async def ads_message(self, ctx, *, message: str = None):
+        if message is None:
+            settings = await self.config.guild(ctx.guild).ad_settings()
+            text = settings.get("message", AD_DEFAULTS["message"])
+            for offset in range(0, len(text), 1800):
+                await ctx.send(text[offset:offset + 1800], allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+            return
         try:
             message = template_text(message)
             await self._edit_tools(ctx.guild, "ad_settings", lambda data: data.update(message=message))
             await ctx.send("Ad warning message saved.")
         except ValueError as exc:
             await ctx.send(str(exc))
+
+    @twitchads.command(name="leadmessage")
+    async def ads_lead_message(self, ctx, seconds: int, *, message: str = None):
+        """Set/view an override for one warning lead; lead times are in seconds."""
+        if not 1 <= seconds <= 300:
+            await ctx.send("Choose a lead time from 1-300 seconds.")
+            return
+        if message is None:
+            settings = await self.config.guild(ctx.guild).ad_settings()
+            label = "custom" if str(seconds) in settings.get("lead_messages", {}) else "default fallback"
+            text = f"{seconds}s ({label}): " + ad_message(settings, seconds)
+            for offset in range(0, len(text), 1800):
+                await ctx.send(text[offset:offset + 1800], allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+            return
+        try:
+            message = template_text(message)
+            def change(settings):
+                settings.setdefault("lead_messages", {})[str(seconds)] = message
+            await self._edit_tools(ctx.guild, "ad_settings", change)
+            await ctx.send(f"Message saved for the {seconds}s lead. Configure twitchads leads to enable that warning time.")
+        except ValueError as exc:
+            await ctx.send(str(exc))
+
+    @twitchads.command(name="clearleadmessage")
+    async def ads_clear_lead_message(self, ctx, seconds: int):
+        if not 1 <= seconds <= 300:
+            await ctx.send("Choose a lead time from 1-300 seconds.")
+            return
+        await self._edit_tools(ctx.guild, "ad_settings", lambda settings: settings.setdefault("lead_messages", {}).pop(str(seconds), None))
+        await ctx.send(f"The {seconds}s lead now uses the default ad message.")
+
+    @twitchads.command(name="messages")
+    async def ads_messages(self, ctx):
+        settings = await self.config.guild(ctx.guild).ad_settings()
+        lines = ["Default: " + settings.get("message", AD_DEFAULTS["message"]),
+                 f"Ad-finished (enabled={settings.get('end_enabled', False)}): "
+                 + settings.get("end_message", AD_DEFAULTS["end_message"])]
+        leads = set(settings.get("leads", [300])) | {int(key) for key in settings.get("lead_messages", {})}
+        for seconds in sorted(leads, reverse=True):
+            custom = str(seconds) in settings.get("lead_messages", {})
+            label = "custom" if custom else "default fallback"
+            if seconds not in settings.get("leads", [300]):
+                label += "; inactive lead"
+            lines.append(f"{seconds}s ({label}): " + ad_message(settings, seconds))
+        for line in lines:
+            for offset in range(0, len(line), 1800):
+                await ctx.send(line[offset:offset + 1800], allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+
+    @twitchads.command(name="endenabled")
+    async def ads_end_enabled(self, ctx, enabled: bool):
+        await self._edit_tools(ctx.guild, "ad_settings", lambda settings: settings.update(end_enabled=enabled))
+        self.events_wakeup.set()
+        await ctx.send("Ad-finished notifications enabled. Timing uses Twitch's actual ad-start event and duration." if enabled else "Ad-finished notifications disabled.")
+
+    @twitchads.command(name="endmessage")
+    async def ads_end_message(self, ctx, *, message: str = None):
+        if message is None:
+            settings = await self.config.guild(ctx.guild).ad_settings()
+            text = settings.get("end_message", AD_DEFAULTS["end_message"])
+            for offset in range(0, len(text), 1800):
+                await ctx.send(text[offset:offset + 1800], allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+            return
+        try:
+            message = template_text(message)
+            await self._edit_tools(ctx.guild, "ad_settings", lambda settings: settings.update(end_message=message))
+            await ctx.send("Ad-finished message saved.")
+        except ValueError as exc:
+            await ctx.send(str(exc))
+
+    @twitchads.command(name="endmode")
+    async def ads_end_mode(self, ctx, mode: str):
+        if mode not in ("chat", "announcement", "default"):
+            await ctx.send("Choose chat, announcement, or default (same as ad warning mode).")
+            return
+        await self._edit_tools(ctx.guild, "ad_settings", lambda settings: settings.update(end_mode=None if mode == "default" else mode))
+        await ctx.send("Ad-finished message mode saved.")
 
     @twitchads.command(name="mode")
     async def ads_mode(self, ctx, mode: str):

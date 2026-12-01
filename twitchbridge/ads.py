@@ -1,13 +1,95 @@
 """Twitch-owned ad schedules and explicitly requested ad operations."""
 import asyncio
+import math
 import time
+from datetime import datetime
 from .errors import BridgeError
 
 API = "https://api.twitch.tv/helix/"
-AD_DEFAULTS = {"enabled": False, "leads": [300], "message": "Ads start in {ad_seconds} seconds for about {ad_duration} seconds.", "mode": "chat"}
+AD_DEFAULTS = {"enabled": False, "leads": [300], "message": "Ads start in {ad_seconds} seconds for about {ad_duration} seconds.", "mode": "chat", "lead_messages": {}, "end_enabled": False,
+               "end_message": "The ad break has finished. Welcome back, everyone!", "end_mode": None}
+
+
+def ad_time_text(seconds):
+    minutes, seconds = divmod(max(0, int(seconds)), 60)
+    return f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
+
+
+def ad_values(seconds, duration):
+    seconds, duration = max(1, math.ceil(seconds)), max(0, int(duration))
+    return {"ad_seconds": seconds, "ad_duration": duration,
+            "ad_minutes": math.ceil(seconds / 60),
+            "ad_duration_minutes": format(duration / 60, "g"),
+            "ad_time": ad_time_text(seconds), "ad_duration_time": ad_time_text(duration)}
+
+
+def ad_message(settings, lead):
+    return settings.get("lead_messages", {}).get(str(lead), settings.get("message", AD_DEFAULTS["message"]))
 
 
 class AdsMixin:
+    async def _record_ad_break(self, gid, bid, event):
+        try:
+            started = datetime.fromisoformat(event["started_at"].replace("Z", "+00:00"))
+            if started.tzinfo is None:
+                return
+            start = started.timestamp()
+            duration = int(event["duration_seconds"])
+            end = start + duration
+            if duration <= 0 or duration > 3600 or start > time.time() + 60 or end < time.time() - 60:
+                return
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return
+        async with self._tool_lock(gid):
+            group = self.config.guild_from_id(gid)
+            cfg = await group.all()
+            if (not cfg["enabled"] or cfg["broadcaster_id"] != bid
+                    or event.get("broadcaster_user_id") != bid or not cfg.get("ad_settings", {}).get("end_enabled")):
+                return
+            previous = cfg.get("ad_break", {})
+            if previous.get("broadcaster_id") == bid and previous.get("start", 0) >= start:
+                return
+            info = self.stream_cache.get(gid, {})
+            stream = info.get("stream") if info.get("broadcaster_id") == bid and time.monotonic() - info.get("fetched", 0) < 60 else None
+            state = {"broadcaster_id": bid, "start": start, "end": end, "duration": duration, "claimed": False,
+                     "stream_id": stream["id"] if stream else None}
+            await group.ad_break.set(state)
+            self.ad_break_cache[gid] = state
+        self.tools_wakeup.set()
+
+    async def _tick_ad_end(self, gid, cfg, stream):
+        settings = cfg.get("ad_settings", {})
+        if not settings.get("end_enabled") or not stream:
+            return
+        state = self.ad_break_cache.get(gid, cfg.get("ad_break", {}))
+        bid = cfg["broadcaster_id"]
+        if (state.get("broadcaster_id") != bid or state.get("claimed")
+                or (state.get("stream_id") is not None and state["stream_id"] != stream["id"])
+                or not 0 <= time.time() - state.get("end", 0) <= 60):
+            return
+        if state.get("stream_id") is None:
+            try:
+                stream_start = datetime.fromisoformat(stream["started_at"].replace("Z", "+00:00")).timestamp()
+                if stream_start > state["start"]:
+                    return
+            except (KeyError, ValueError, TypeError):
+                return
+        async with self._tool_lock(gid):
+            group = self.config.guild_from_id(gid)
+            latest = await group.all()
+            current = latest.get("ad_break", {})
+            if (not latest["enabled"] or latest["broadcaster_id"] != bid
+                    or not latest.get("ad_settings", {}).get("end_enabled")
+                    or current.get("start") != state["start"] or current.get("claimed")):
+                return
+            current["claimed"] = True
+            await group.ad_break.set(current)
+            self.ad_break_cache[gid] = current
+        self._enqueue_tool(gid, bid, "ad_end", "adsend",
+            latest["ad_settings"].get("end_message", AD_DEFAULTS["end_message"]),
+            priority=0, session=stream["id"], revision=latest.get("automation_revision", 0),
+            break_start=current["start"], break_end=current["end"], break_duration=current["duration"])
+
     async def _ad_api(self, gid, method, path, scope, body=None, expected=None):
         async with self.settings_lock:
             cfg = await self.config.guild_from_id(gid).all()

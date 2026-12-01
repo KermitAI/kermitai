@@ -1637,3 +1637,72 @@ new message, removing a user, disabling the module or changing the blacklist
 invalidates queued auto-shoutouts. Queue limits/live-session checks still apply;
 receipts are stored before queueing, so failed delivery is not repeatedly retried.
 Saved lists and blacklist settings persist until changed by authorized staff.
+
+### Ad warning time formats and messages per lead
+
+Ad templates support these time fields, calculated from the refreshed schedule
+when the warning is delivered:
+
+| Field | Example / meaning |
+| --- | --- |
+| `{ad_seconds}` | Actual seconds until ads, rounded up |
+| `{ad_minutes}` | Whole minutes until ads, rounded up: 125 seconds becomes 3 |
+| `{ad_time}` | Combined remaining time: `2m 5s` or `10s` |
+| `{ad_duration}` | Scheduled ad-break duration in seconds |
+| `{ad_duration_minutes}` | Duration in decimal minutes: 90 seconds becomes 1.5 |
+| `{ad_duration_time}` | Combined break duration: `1m 30s` |
+
+Configure leads in seconds, then add any desired overrides:
+```
+.twitchads leads 300 60 10 1
+.twitchads message Ads in {ad_seconds} seconds, lasting {ad_duration_minutes} minutes.
+.twitchads leadmessage 300 Ads in {ad_minutes} minutes! Take a break soon.
+.twitchads leadmessage 60 One minute until ads! The break lasts {ad_duration_time}.
+.twitchads leadmessage 10 Ads in {ad_seconds} seconds!
+.twitchads leadmessage 300
+.twitchads messages
+.twitchads clearleadmessage 60
+```
+`message` sets the default, or shows it when no text is provided. `leadmessage`
+sets or displays the effective template for a lead from 1-300 seconds.
+`clearleadmessage` removes the override so that lead uses the current default.
+`messages` lists the default, configured leads and saved overrides. An override
+does not enable that warning time: include it in `twitchads leads`. Overrides are
+kept when a lead is temporarily removed and reused when it is enabled again.
+Each lead without an override uses the default message. Existing setups continue
+using their saved default without migration. Shared variables and chat/announcement
+mode work in overrides. Commands remain Discord moderator+ and settings are
+per broadcaster. Current lead/delivery timing remains best effort; missed warning
+thresholds are not all replayed after startup or network delays.
+
+### Ad-break completion messages
+
+Discord moderator+ commands:
+```
+.twitchads endmessage The ad break has finished. Welcome back, everyone!
+.twitchads endenabled true
+.twitchads endmode announcement
+.twitchads endmessage
+.twitchads endenabled false
+```
+`endmode` accepts `chat`, `announcement`, or `default` (use the existing ad-warning
+mode). Completion messages are disabled by default and can be enabled independently
+of advance ad warnings and channel-event messages. Shared variables work, including
+`{ad_duration}`, `{ad_duration_minutes}`, and `{ad_duration_time}` for the actual
+completed break. Remaining-time fields are zero at completion.
+
+Paimon subscribes to `channel.ad_break.begin` using the existing `channel:read:ads`
+scope. It estimates completion from Twitch's actual `started_at` plus reported
+`duration_seconds`, covering automatic Ads Manager breaks and manual commercials.
+No historic break is guessed from a planned schedule; the begin event must have
+been received. Pending break state and claimed receipts are saved so a cog reload
+can resume a known break without sending duplicate completion messages. Overlapping
+or newer breaks replace older pending state. A completion more than 60 seconds
+overdue is skipped; delivery is best effort through the chat send queue and only
+while the same stream is live. The receipt is saved before queueing, so failed
+or invalidated sends are not repeatedly retried.
+
+This is an estimated end of the channel's mid-roll break, not proof that every
+viewer has finished their ads; Twitch notes viewers can start seeing ads later
+than the reported break start. It does not track individual pre-roll ads.
+[Official Twitch event documentation](https://dev.twitch.tv/docs/eventsub/reference/channel#channel-ad-break-begin).

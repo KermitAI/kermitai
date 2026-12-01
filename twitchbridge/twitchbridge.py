@@ -47,7 +47,7 @@ class TwitchBridge(AutoShoutoutsMixin, GlobalTriggersMixin, PersonalToolsMixin, 
                                    link_panel_text="Link your Twitch account to receive your server roles.",
                                    channel_events=copy.deepcopy(EVENT_DEFAULTS), automation_revision=0,
                                    autoso_settings=copy.deepcopy(AUTOSO_DEFAULTS), auto_shoutouts={}, stream_timer_notices={}, countdown_settings=copy.deepcopy(COUNTDOWN_DEFAULTS), quote_settings=copy.deepcopy(QUOTE_DEFAULTS), timers={}, chat_triggers={}, response_counters={}, game_counters=[], todo_items=[], todo_permission="moderator",
-                                   ad_settings=copy.deepcopy(AD_DEFAULTS), ad_notices={}, ad_warning_pause_until=0,
+                                   ad_settings=copy.deepcopy(AD_DEFAULTS), ad_notices={}, ad_break={}, ad_warning_pause_until=0,
                                    first_message=copy.deepcopy(FIRST_DEFAULTS), streak_settings=copy.deepcopy(STREAK_DEFAULTS),
                                    stream_session={}, viewer_data={})
         self._init_personal_tools()

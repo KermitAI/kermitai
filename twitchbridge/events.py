@@ -24,6 +24,7 @@ EVENTS = {
     "cheer": ("channel.cheer", "1", "bits:read"),
     "raid": ("channel.raid", "1", None),
 }
+SUBSCRIPTIONS = {**EVENTS, "adbreak": ("channel.ad_break.begin", "1", "channel:read:ads")}
 DEFAULT_MESSAGES = {
     "follow": "Thanks for following, {user}! Welcome to {channel}!",
     "subscribe": "Thank you for the tier {tier} subscription, {user}!",
@@ -97,7 +98,7 @@ def render_event(kind, template, event, channel, game="Unknown game", usergame="
 def event_specs(broadcaster_id, kinds):
     result = {}
     for kind in kinds:
-        topic, version, scope = EVENTS[kind]
+        topic, version, scope = SUBSCRIPTIONS[kind]
         condition = {"to_broadcaster_user_id": broadcaster_id} if kind == "raid" else {"broadcaster_user_id": broadcaster_id}
         if kind == "follow":
             condition["moderator_user_id"] = broadcaster_id
@@ -127,7 +128,7 @@ class ChannelEventsMixin:
         async with self.settings_lock:
             cfg = await self.config.guild_from_id(guild_id).all()
             if (not cfg["enabled"] or cfg["broadcaster_id"] != broadcaster_id
-                    or not (cfg.get("channel_events", {}).get("enabled") or
+                    or not (cfg.get("ad_settings", {}).get("end_enabled") or cfg.get("channel_events", {}).get("enabled") or
                             (cfg.get("autoso_settings", {}).get("enabled") and cfg.get("autoso_settings", {}).get("raiders", True)))):
                 raise BridgeError("Channel events are paused or the broadcaster changed.")
             # Broadcaster tokens also serve role sync, but these sockets are separate
@@ -146,6 +147,9 @@ class ChannelEventsMixin:
                     auto = cfg.get("autoso_settings", {})
                     save_raids = auto.get("enabled") and auto.get("raiders", True)
                     kinds = tuple(kind for kind in EVENTS if (settings.get("enabled") and settings.get("types", {}).get(kind, True)) or (kind == "raid" and save_raids))
+                    track_ads = bool(cfg.get("ad_settings", {}).get("end_enabled"))
+                    if track_ads:
+                        kinds += ("adbreak",)
                     guild = self.bot.get_guild(gid)
                     active = (cfg["enabled"] and cfg["broadcaster_id"] and kinds and guild is not None)
                     if active and await self.bot.cog_disabled_in_guild(self, guild):
@@ -153,7 +157,7 @@ class ChannelEventsMixin:
                     if active:
                         auth = cfg.get("role_auth", {})
                         signature = (cfg["broadcaster_id"], kinds, settings.get("revision", 0),
-                                     auth.get("client_id"), auth.get("user_id"), tuple(sorted(auth.get("scopes", []))), bool(save_raids))
+                                     auth.get("client_id"), auth.get("user_id"), tuple(sorted(auth.get("scopes", []))), bool(save_raids), track_ads)
                         desired[gid] = signature
                     else:
                         self.event_connections[gid] = "Paused or no event types enabled"
@@ -206,7 +210,7 @@ class ChannelEventsMixin:
             session = welcome["payload"]["session"]
             timeout = session.get("keepalive_timeout_seconds") or 10
             for kind, spec in event_specs(broadcaster_id, kinds).items():
-                scope = EVENTS[kind][2]
+                scope = SUBSCRIPTIONS[kind][2]
                 if scope and scope not in auth.get("scopes", []):
                     issues.append(f"{kind}: broadcaster approval needed")
                     continue
@@ -296,6 +300,10 @@ class ChannelEventsMixin:
             guild_id, broadcaster_id, revision, kind, received, event = await self.event_queue.get()
             try:
                 cfg = await self.config.guild_from_id(guild_id).all()
+                if kind == "adbreak":
+                    if cfg["broadcaster_id"] == broadcaster_id and time.monotonic() - received <= MAX_EVENT_AGE:
+                        await self._record_ad_break(guild_id, broadcaster_id, event)
+                    continue
                 if kind == "raid" and cfg["broadcaster_id"] == broadcaster_id and time.monotonic() - received <= MAX_EVENT_AGE:
                     await self._autoso_raid(guild_id, broadcaster_id, event)
                 if cfg["broadcaster_id"] != broadcaster_id or not self._event_delivery_allowed(cfg, revision, kind, received):
