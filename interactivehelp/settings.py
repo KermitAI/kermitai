@@ -57,13 +57,17 @@ def validate_colour(colour):
         raise ValueError("Use a hex colour such as #21664F.")
 
 
-def validate_categories(categories):
+def validate_categories(categories, *, staff=False):
     if not isinstance(categories, list) or len(categories) > 24:
         raise ValueError("Use up to 24 categories. Other Commands is added automatically.")
     ids = {"other"}
     pinned = 0
     for category in categories:
-        check_keys(category, ("id", "label", "pinned", "cogs", "commands"), ("description",))
+        optional = ("description", "permission") if staff else ("description",)
+        check_keys(category, ("id", "label", "pinned", "cogs", "commands"), optional)
+        if staff and category.get("permission", "moderator") not in GROUPS[1:]:
+            raise ValueError("Staff category permission must be moderator, administrator, "
+                             "guild_owner, or bot_owner.")
         key = string(category["id"], "Category ID", 40)
         if key in ids or not re.fullmatch(r"[a-z0-9_-]+", key):
             raise ValueError("Category IDs must be unique and use lowercase letters, numbers, _ or -.")
@@ -103,7 +107,7 @@ def validate(menu):
             validate_colour(layout["colour"])
         pinned_text = 0
         if "categories" in layout:
-            _, pinned_text = validate_categories(layout["categories"])
+            _, pinned_text = validate_categories(layout["categories"], staff=True)
         validate_layout(layout, "Staff Help", reserved=40 + pinned_text)
         groups = layout.get("groups", {})
         check_keys(groups, (), GROUPS[1:])
@@ -138,3 +142,61 @@ def validate(menu):
                 assigned.add(name)
     return menu
 
+
+def export_menu(menu):
+    def section(layout):
+        return {
+            "title": layout.get("title", "Staff Help"),
+            "description": layout.get("intro", "Choose a category to browse staff commands."),
+            "color": layout.get("colour", menu["colour"]),
+            "categories": layout.get("categories", []),
+            "fields": layout.get("fields", []),
+            "footer": layout.get("footer", ""),
+        }
+
+    staff_help = menu.get("staff_help", {})
+    staff_section = section(staff_help)
+    staff_section["categories"] = [
+        {"permission": "moderator", **category} for category in staff_section["categories"]
+    ]
+    staff_section["groups"] = staff_help.get("groups", {})
+    if "staff" in menu:
+        staff_section["command_groups"] = menu["staff"]
+    return {
+        "version": 2,
+        "help": section(menu),
+        "staff help": staff_section,
+        "overrides": menu["overrides"],
+    }
+
+
+def import_menu(data):
+    if not isinstance(data, dict) or type(data.get("version")) is not int:
+        raise ValueError("The menu must be an object with an integer version.")
+    if data["version"] == 1:
+        return validate(data)
+    if data["version"] != 2:
+        raise ValueError("Only menu versions 1 and 2 are supported.")
+
+    check_keys(data, ("version", "help", "staff help", "overrides"))
+    required = ("title", "description", "color", "categories", "fields")
+    help_section = data["help"]
+    staff_section = data["staff help"]
+    check_keys(help_section, required, ("footer",))
+    check_keys(staff_section, required, ("footer", "groups", "command_groups"))
+
+    def section(layout):
+        return {
+            "title": layout["title"],
+            "intro": layout["description"],
+            "colour": layout["color"],
+            "categories": layout["categories"],
+            "fields": layout["fields"],
+            "footer": layout.get("footer", ""),
+        }
+
+    menu = {"version": 1, **section(help_section), "overrides": data["overrides"]}
+    menu["staff_help"] = {**section(staff_section), "groups": staff_section.get("groups", {})}
+    if "command_groups" in staff_section:
+        menu["staff"] = staff_section["command_groups"]
+    return validate(menu)
