@@ -63,7 +63,7 @@ class MenuView(discord.ui.View):
         opens_private = private and not self.private
         ctx = copy.copy(self.ctx)
         ctx.author = interaction.user
-        if page[0] == "staff" and not await self.formatter.level(ctx):
+        if page[0] in {"staff", "staff_category"} and not await self.formatter.level(ctx):
             await interaction.response.defer()
             return
         if opens_private:
@@ -96,7 +96,7 @@ class MenuView(discord.ui.View):
     async def show_page(self, interaction, ctx, page, *, opens_private):
         menu = await self.formatter.cog.menu()
         kind = page[0]
-        required = 1 if kind == "staff" else 0
+        required = 1 if kind in {"staff", "staff_category"} else 0
         if kind == "group":
             required = page[1]
         if kind == "category" and page[1] == "other":
@@ -105,6 +105,8 @@ class MenuView(discord.ui.View):
             command = await self.formatter.find_command(ctx, page[1])
             if command:
                 required = self.formatter.detail_level(command, menu)
+                if page[2][0] == "staff_category":
+                    required = max(1, required)
         if required and required > await self.formatter.level(ctx):
             if opens_private:
                 await interaction.delete_original_response()
@@ -167,7 +169,9 @@ class InteractiveFormatter(RedHelpFormatter):
         if (ctx.author.guild_permissions.administrator
                 or roles.intersection(await ctx.bot.get_admin_role_ids(ctx.guild.id))):
             return 2
-        return int(bool(roles.intersection(await ctx.bot.get_mod_role_ids(ctx.guild.id))))
+        return int(ctx.author.guild_permissions.moderate_members or bool(
+            roles.intersection(await ctx.bot.get_mod_role_ids(ctx.guild.id))
+        ))
 
     def policy(self, command, menu):
         chain = []
@@ -264,16 +268,28 @@ class InteractiveFormatter(RedHelpFormatter):
         custom = await self.custom_commands(ctx)
         return sorted([*registered, *custom.values()], key=lambda item: item.qualified_name)
 
-    async def entries(self, ctx, menu, target_level, category=None, cog=None):
+    async def entries(self, ctx, menu, target_level, category=None, cog=None, *, staff_category=None):
         result = []
         for command in await self.known_commands(ctx):
             key, level, hidden, override = self.policy(command, menu)
-            if hidden or level != target_level or (category and category != key):
+            if hidden:
                 continue
-            if key == "other" and level == 0 and category != "other":
-                continue
-            if cog is not None and command.cog_name != cog:
-                continue
+            if staff_category is not None:
+                required = 4 if key == "other" and level == 0 else level
+                if required > target_level:
+                    continue
+                if command.cog_name not in staff_category["cogs"] and not any(
+                    command.qualified_name == name or command.qualified_name.startswith(name + " ")
+                    for name in staff_category["commands"]
+                ):
+                    continue
+            else:
+                if level != target_level or (category and category != key):
+                    continue
+                if key == "other" and level == 0 and category != "other":
+                    continue
+                if cog is not None and command.cog_name != cog:
+                    continue
             if await self.visible(ctx, command):
                 result.append((command, override))
         return result
@@ -291,6 +307,21 @@ class InteractiveFormatter(RedHelpFormatter):
             embed.set_footer(text=" · ".join(part for part in (footer, page) if part))
         return embed
 
+    def dashboard(self, view, menu, layout, items, title, intro):
+        lines = [layout.get("intro", intro)]
+        for category, destination in items:
+            if category.get("pinned"):
+                view.button(category["label"], destination, primary=True, private=True)
+                if category.get("description"):
+                    lines.append(f"**{category['label']}** · {category['description']}")
+        if items:
+            view.select("All Categories", [
+                (category["label"], destination) for category, destination in items
+            ], private=True)
+        theme = {**menu, "colour": layout.get("colour", menu["colour"])}
+        embed = self.embed(theme, layout.get("title") or title, "\n".join(lines))
+        return self.apply_layout(embed, layout)
+
     async def render(self, ctx, menu, page, *, private=False):
         kind, *args = page
         view = MenuView(self, ctx, private=private)
@@ -298,38 +329,38 @@ class InteractiveFormatter(RedHelpFormatter):
         labels = {category["id"]: category["label"] for category in categories}
         labels["other"] = "Other Commands"
         if kind == "home":
-            lines = [menu["intro"]]
-            for category in categories:
-                if category.get("pinned"):
-                    view.button(category["label"], ("category", category["id"], 0), primary=True,
-                                private=True)
-                    if category.get("description"):
-                        lines.append(f"**{category['label']}** · {category['description']}")
-            if categories:
-                view.select("All Categories", [
-                    (category["label"], ("category", category["id"], 0)) for category in categories
-                ], private=True)
             if ctx.guild:
                 view.button("Staff Help", ("staff",), row=2, private=True)
-            embed = self.embed(menu, description="\n".join(lines))
-            return self.apply_layout(embed, menu), view
+            items = [(category, ("category", category["id"], 0)) for category in categories]
+            return self.dashboard(view, menu, menu, items, menu["title"], menu["intro"]), view
 
         if kind == "staff":
             level = await self.level(ctx)
-            for index in range(4, 0, -1):
-                if level >= index:
-                    view.button(GROUP_LABELS[index], ("group", index, 0), primary=True)
-            if level:
+            if private and level:
                 layout = menu.get("staff_help", {})
-                embed = self.embed(menu, layout.get("title") or "Staff Help",
-                                   layout.get("intro", "Choose a permission group."))
-                return self.apply_layout(embed, layout), view
+                staff_categories = layout.get("categories", [])
+                if staff_categories and not args:
+                    view.button("Permission Groups", ("staff", "groups"), row=2)
+                    items = [(category, ("staff_category", category["id"], 0))
+                             for category in staff_categories]
+                    if level == 4:
+                        view.button("Other Commands", ("category", "other", 0), row=2)
+                else:
+                    items = [
+                        ({"label": GROUP_LABELS[index]}, ("group", index, 0))
+                        for index in range(level, 0, -1)
+                    ]
+                view.button("Home", ("home",), row=2)
+                return self.dashboard(view, menu, layout, items, "Staff Help",
+                                      "Choose a category to browse staff commands."), view
         elif kind == "details":
             name, back = args
             command = await self.find_command(ctx, name)
             if command:
                 _, _, hidden, override = self.policy(command, menu)
                 level = self.detail_level(command, menu)
+                if back[0] == "staff_category":
+                    level = max(1, level)
                 if (not hidden and (not level or private and level <= await self.level(ctx))
                         and await self.visible(ctx, command)):
                     embed = self.command_embed(ctx, menu, command, override)
@@ -339,15 +370,29 @@ class InteractiveFormatter(RedHelpFormatter):
             key, index = args
             level = key if kind == "group" else 0
             owner_only = kind == "category" and key == "other"
-            required = 4 if owner_only else level
-            if not required or (private and required <= await self.level(ctx)):
+            staff_layout = menu.get("staff_help", {})
+            staff_category = None
+            if kind == "staff_category":
+                staff_category = next(
+                    (item for item in staff_layout.get("categories", []) if item["id"] == key), None
+                )
+                if staff_category is None:
+                    view.button("Back", ("staff",))
+                    return self.embed(menu, "Help unavailable", "This category was removed."), view
+            required = 4 if owner_only else (1 if staff_category is not None else level)
+            viewer_level = await self.level(ctx) if private and required else 0
+            if not required or (private and required <= viewer_level):
                 category = key if kind == "category" else None
                 cog = key if kind == "cog" else None
-                rows = await self.entries(ctx, menu, level, category=category, cog=cog)
+                target_level = viewer_level if staff_category is not None else level
+                rows = await self.entries(ctx, menu, target_level, category=category, cog=cog,
+                                          staff_category=staff_category)
                 max_index = max(0, (len(rows) - 1) // 8)
                 index = min(index, max_index)
                 current = rows[index * 8:(index + 1) * 8]
                 title = GROUP_LABELS[level] if level else labels.get(key, key)
+                if staff_category is not None:
+                    title = staff_category["label"]
                 lines = []
                 for command, override in current:
                     summary = (override.get("description") or command.short_doc or "").strip()
@@ -358,7 +403,8 @@ class InteractiveFormatter(RedHelpFormatter):
                 commands_text = "\n".join(lines) or "No commands here."
                 intro = layout.get("intro")
                 description = f"{intro}\n\n{commands_text}" if intro else commands_text
-                embed = self.embed(menu, layout.get("title") or title[:256], description)
+                theme = {**menu, "colour": staff_layout.get("colour", menu["colour"])} if required else menu
+                embed = self.embed(theme, layout.get("title") or title[:256], description)
                 self.apply_layout(embed, layout, page=f"Page {index + 1} of {max_index + 1}")
                 if current:
                     view.select("Command Details", [
@@ -367,7 +413,10 @@ class InteractiveFormatter(RedHelpFormatter):
                         for command, _ in current
                     ], private=True)
                 if owner_only:
-                    view.button("Back", ("group", 4, 0))
+                    back = ("staff",) if staff_layout.get("categories") else ("group", 4, 0)
+                    view.button("Back", back)
+                elif staff_category is not None:
+                    view.button("Back", ("staff",))
                 elif level:
                     view.button("Back", ("staff",))
                     if level == 4:
@@ -703,6 +752,9 @@ class InteractiveHelp(commands.Cog):
             "footer": "",
             "groups": {},
         })
+        staff_layout = data["staff_help"]
+        staff_layout.setdefault("categories", [])
+        staff_layout.setdefault("colour", data["colour"])
         known = await self.formatter.known_commands(ctx)
         if "staff" not in data:
             staff = {group: set() for group in GROUPS[1:]}
@@ -780,13 +832,14 @@ class InteractiveHelp(commands.Cog):
             menu.clear()
             menu.update(data)
 
-        unknown = {name for category in data["categories"] for name in category["commands"]}
+        categories = data["categories"] + data.get("staff_help", {}).get("categories", [])
+        unknown = {name for category in categories for name in category["commands"]}
         unknown.update(data["overrides"])
         for names in data.get("staff", {}).values():
             unknown.update(names)
         custom = await self.formatter.custom_commands(ctx)
         missing = sum(ctx.bot.get_command(name) is None and name not in custom for name in unknown)
-        missing_cogs = {name for category in data["categories"] for name in category["cogs"]
+        missing_cogs = {name for category in categories for name in category["cogs"]
                         if ctx.bot.get_cog(name) is None}
         await self.edit_draft(ctx, edit)
         if missing or missing_cogs:
