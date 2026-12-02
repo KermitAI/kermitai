@@ -60,7 +60,7 @@ the current prefix. The reserved category ID `other` collects unassigned
 commands. Protect any imported menu file containing staff command names by
 posting it in a channel visible only to trusted staff.
 
-The export includes a `staff` object with `bot_owner`, `guild_owner`,
+The export includes a `staff help.command_groups` object with `bot_owner`, `guild_owner`,
 `administrator`, and `moderator` command lists. The first export populates
 these with discovered staff commands. After importing an edited list, the
 staff pages use those assignments. Add a new command or tag by its full name,
@@ -73,12 +73,12 @@ The owner-only Other Commands page remains the fallback for unassigned entries.
 
 ## Embed layout
 
-Add optional `fields` and `footer` at the top level to edit the home embed.
+Edit `help.fields` and `help.footer` to customize the home embed.
 Each field takes `name`, `value`, and optional `inline` (defaults to false).
-Use `staff_help` to customize the Staff Help landing embed, and
-`staff_help.groups` for individual staff pages. Staff layouts accept
+Use `staff help` to customize the Staff Help landing embed, and
+`staff help.groups` for individual staff pages. Staff layouts accept
 `title`, `intro`, `fields`, and `footer`. Group pages keep their command
-list and append the page counter to the footer. The existing `staff`
+list and append the page counter to the footer. The `staff help.command_groups`
 object still controls command assignments.
 
 Use up to 25 fields per embed. Field names can be up to 256 characters
@@ -88,9 +88,17 @@ and values up to 1,024. The combined embed limit still applies.
 
 The Staff Help button opens a private dashboard for Red moderators, members
 with Discord's Moderate Members permission, and higher staff levels.
-`staff_help.categories` uses the same `id`, `label`, `pinned`, `cogs`,
+`staff help.categories` uses the same `id`, `label`, `pinned`, `cogs`,
 `commands`, and optional `description` keys as home categories.
-Set `staff_help.colour` to customize the staff accent. Leave
-`staff_help.categories` empty to browse by permission group. With custom
+Set `staff help.color` to customize the staff accent. Leave
+`staff help.categories` empty to browse by permission group. With custom
 categories, the Permission Groups button provides the original group lists.
 Command visibility checks apply in every staff category.
+
+Version 2 exports put `help` first, followed by `staff help` and
+`overrides`. Both menus use `description` and `color` for the embed intro
+and accent. A staff category can specify `permission` as `moderator`,
+`administrator`, `guild_owner`, or `bot_owner`. If omitted, it defaults to
+`moderator`. Category permissions determine who can see and open the
+category. Each command still has its own visibility checks. Version 1 files
+can still be imported.
