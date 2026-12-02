@@ -83,3 +83,14 @@ object still controls command assignments.
 
 Use up to 25 fields per embed. Field names can be up to 256 characters
 and values up to 1,024. The combined embed limit still applies.
+
+### Staff dashboard
+
+The Staff Help button opens a private dashboard for Red moderators, members
+with Discord's Moderate Members permission, and higher staff levels.
+`staff_help.categories` uses the same `id`, `label`, `pinned`, `cogs`,
+`commands`, and optional `description` keys as home categories.
+Set `staff_help.colour` to customize the staff accent. Leave
+`staff_help.categories` empty to browse by permission group. With custom
+categories, the Permission Groups button provides the original group lists.
+Command visibility checks apply in every staff category.
