@@ -52,14 +52,12 @@ def validate_layout(layout, label, *, reserved=0, footer_limit=2048):
         raise ValueError(f"{label} exceeds the embed character budget. Shorten its fields or footer.")
 
 
-def validate(menu):
-    check_keys(menu, DEFAULT, ("staff", "fields", "footer", "staff_help"))
-    if type(menu["version"]) is not int or menu["version"] != 1:
-        raise ValueError("Only menu version 1 is supported.")
-    string(menu["title"], "Title", 100)
-    if not re.fullmatch(r"#[0-9a-fA-F]{6}", string(menu["colour"], "Colour", 7)):
+def validate_colour(colour):
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", string(colour, "Colour", 7)):
         raise ValueError("Use a hex colour such as #21664F.")
-    categories = menu["categories"]
+
+
+def validate_categories(categories):
     if not isinstance(categories, list) or len(categories) > 24:
         raise ValueError("Use up to 24 categories. Other Commands is added automatically.")
     ids = {"other"}
@@ -86,17 +84,31 @@ def validate(menu):
         len(category["label"]) + len(category["description"]) + 8
         for category in categories if category["pinned"] and category.get("description")
     )
+    return ids, pinned_text
+
+
+def validate(menu):
+    check_keys(menu, DEFAULT, ("staff", "fields", "footer", "staff_help"))
+    if type(menu["version"]) is not int or menu["version"] != 1:
+        raise ValueError("Only menu version 1 is supported.")
+    string(menu["title"], "Title", 100)
+    validate_colour(menu["colour"])
+    ids, pinned_text = validate_categories(menu["categories"])
     validate_layout(menu, "Home", reserved=pinned_text)
     if "staff_help" in menu:
         layout = menu["staff_help"]
         keys = ("title", "intro", "fields", "footer")
-        check_keys(layout, (), (*keys, "groups"))
-        validate_layout(layout, "Staff Help", reserved=40)
+        check_keys(layout, (), (*keys, "groups", "categories", "colour"))
+        if "colour" in layout:
+            validate_colour(layout["colour"])
+        pinned_text = 0
+        if "categories" in layout:
+            _, pinned_text = validate_categories(layout["categories"])
+        validate_layout(layout, "Staff Help", reserved=40 + pinned_text)
         groups = layout.get("groups", {})
         check_keys(groups, (), GROUPS[1:])
         for group, group_layout in groups.items():
             check_keys(group_layout, (), keys)
-            # Reserve room for eight generated command summaries and the page counter.
             validate_layout(group_layout, group, reserved=2600, footer_limit=2000)
 
     overrides = menu["overrides"]
