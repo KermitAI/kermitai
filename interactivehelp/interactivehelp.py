@@ -12,7 +12,7 @@ from discord import app_commands
 from redbot.core import Config, commands
 from redbot.core.commands.help import RedHelpFormatter
 
-from .settings import DEFAULT, GROUPS, GROUP_LABELS, validate
+from .settings import DEFAULT, GROUPS, GROUP_LABELS, export_menu, import_menu, validate
 
 
 log = logging.getLogger("red.kermitai.interactivehelp")
@@ -99,6 +99,8 @@ class MenuView(discord.ui.View):
         required = 1 if kind in {"staff", "staff_category"} else 0
         if kind == "group":
             required = page[1]
+        if kind == "staff_category":
+            required = self.formatter.staff_category_level(menu, page[1])
         if kind == "category" and page[1] == "other":
             required = 4
         if kind == "details":
@@ -106,7 +108,7 @@ class MenuView(discord.ui.View):
             if command:
                 required = self.formatter.detail_level(command, menu)
                 if page[2][0] == "staff_category":
-                    required = max(1, required)
+                    required = max(required, self.formatter.staff_category_level(menu, page[2][1]))
         if required and required > await self.formatter.level(ctx):
             if opens_private:
                 await interaction.delete_original_response()
@@ -268,6 +270,12 @@ class InteractiveFormatter(RedHelpFormatter):
         custom = await self.custom_commands(ctx)
         return sorted([*registered, *custom.values()], key=lambda item: item.qualified_name)
 
+    def staff_category_level(self, menu, category_id):
+        for category in menu.get("staff_help", {}).get("categories", []):
+            if category["id"] == category_id:
+                return GROUPS.index(category.get("permission", "moderator"))
+        return len(GROUPS)
+
     async def entries(self, ctx, menu, target_level, category=None, cog=None, *, staff_category=None):
         result = []
         for command in await self.known_commands(ctx):
@@ -342,7 +350,8 @@ class InteractiveFormatter(RedHelpFormatter):
                 if staff_categories and not args:
                     view.button("Permission Groups", ("staff", "groups"), row=2)
                     items = [(category, ("staff_category", category["id"], 0))
-                             for category in staff_categories]
+                             for category in staff_categories
+                             if self.staff_category_level(menu, category["id"]) <= level]
                     if level == 4:
                         view.button("Other Commands", ("category", "other", 0), row=2)
                 else:
@@ -360,7 +369,7 @@ class InteractiveFormatter(RedHelpFormatter):
                 _, _, hidden, override = self.policy(command, menu)
                 level = self.detail_level(command, menu)
                 if back[0] == "staff_category":
-                    level = max(1, level)
+                    level = max(level, self.staff_category_level(menu, back[1]))
                 if (not hidden and (not level or private and level <= await self.level(ctx))
                         and await self.visible(ctx, command)):
                     embed = self.command_embed(ctx, menu, command, override)
@@ -379,7 +388,9 @@ class InteractiveFormatter(RedHelpFormatter):
                 if staff_category is None:
                     view.button("Back", ("staff",))
                     return self.embed(menu, "Help unavailable", "This category was removed."), view
-            required = 4 if owner_only else (1 if staff_category is not None else level)
+            required = 4 if owner_only else level
+            if staff_category is not None:
+                required = self.staff_category_level(menu, key)
             viewer_level = await self.level(ctx) if private and required else 0
             if not required or (private and required <= viewer_level):
                 category = key if kind == "category" else None
@@ -777,7 +788,7 @@ class InteractiveHelp(commands.Cog):
                 data["overrides"].setdefault(command.qualified_name, {})["description"] = (
                     description[:800]
                 )
-        payload = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
+        payload = json.dumps(export_menu(data), indent=2, ensure_ascii=False).encode("utf-8")
         try:
             await ctx.author.send(file=discord.File(io.BytesIO(payload), "help-menu.json"))
         except discord.Forbidden:
@@ -823,7 +834,7 @@ class InteractiveHelp(commands.Cog):
             return
 
         try:
-            data = validate(menu)
+            data = import_menu(menu)
         except ValueError as error:
             await ctx.send(f"Invalid help menu. {error}", allowed_mentions=discord.AllowedMentions.none())
             return
