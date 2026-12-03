@@ -758,6 +758,10 @@ class TwitchBridge(AutoShoutoutsMixin, GlobalTriggersMixin, PersonalToolsMixin, 
                 if parsed[0] in PUBLIC_COMMAND_LIST:
                     await self._public_command_list(guild_id, broadcaster_id)
                     continue
+                if parsed[0] == "add":
+                    parts = parsed[1].split(maxsplit=1)
+                    if parts and parts[0].lower() == "so":
+                        parsed = ("addso", parts[1] if len(parts) > 1 else "")
                 if parsed[0] in AUTOSO_COMMANDS:
                     try:
                         await self._autoso_twitch(guild_id, broadcaster_id, event, *parsed)

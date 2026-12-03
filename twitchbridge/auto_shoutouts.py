@@ -6,7 +6,7 @@ import discord
 from redbot.core import commands
 from .errors import BridgeError
 from .permissions import staff_only
-from .policy import template_text, twitch_level
+from .policy import template_text, twitch_level, twitch_target
 
 AUTOSO_DEFAULTS = {"enabled": False, "raiders": True, "revision": 0,
     "message": "Go follow {target}! They were recently playing {targetgame}: {targeturl}"}
@@ -134,28 +134,56 @@ class AutoShoutoutsMixin:
         self.events_wakeup.set()
         return [reply]
 
+    async def _autoso_bulk_action(self, gid, bid, action, targets):
+        raw_targets = targets.replace(",", " ").split()
+        if not raw_targets:
+            raise ValueError("Provide one or more Twitch usernames.")
+        if len(raw_targets) > 20:
+            raise ValueError("Use at most 20 usernames per command. No accounts were changed.")
+        if len(raw_targets) == 1:
+            return await self._autoso_action(gid, bid, action, raw_targets[0])
+        successes, failures, seen = [], [], set()
+        for raw in raw_targets:
+            try:
+                login = twitch_target(raw)
+                if login in seen:
+                    continue
+                seen.add(login)
+                reply = await self._autoso_action(gid, bid, action, login)
+                successes.append(reply[0].split()[0].lstrip("@"))
+            except (BridgeError, ValueError) as exc:
+                failures.append(f"{raw[:30]}: {exc}")
+        labels = {"add": "Added", "remove": "Removed", "blacklist": "Blacklisted", "unblacklist": "Unblacklisted"}
+        lines = list_pages(successes, labels[action]) if successes else []
+        if failures:
+            lines.append(f"Skipped/failed: {len(failures)}. Successful changes were kept.")
+            lines.extend(line[:450] for line in failures)
+        return lines
+
     async def _autoso_discord(self, ctx, action, target=""):
         cfg = await self.config.guild(ctx.guild).all()
         try:
-            for line in await self._autoso_action(ctx.guild.id, cfg["broadcaster_id"], action, target):
+            for line in await (self._autoso_action(ctx.guild.id, cfg["broadcaster_id"], action, target)
+                               if action in ("list", "blacklistlist") else
+                               self._autoso_bulk_action(ctx.guild.id, cfg["broadcaster_id"], action, target)):
                 await ctx.send(line, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
         except (BridgeError, ValueError) as exc:
             await ctx.send(str(exc))
 
     @twitchautoso.command(name="add")
-    async def autoso_add(self, ctx, username: str):
+    async def autoso_add(self, ctx, *, username: str):
         await self._autoso_discord(ctx, "add", username)
 
     @twitchautoso.command(name="remove", aliases=["delete"])
-    async def autoso_remove(self, ctx, username: str):
+    async def autoso_remove(self, ctx, *, username: str):
         await self._autoso_discord(ctx, "remove", username)
 
     @twitchautoso.command(name="blacklist")
-    async def autoso_blacklist(self, ctx, username: str):
+    async def autoso_blacklist(self, ctx, *, username: str):
         await self._autoso_discord(ctx, "blacklist", username)
 
     @twitchautoso.command(name="unblacklist")
-    async def autoso_unblacklist(self, ctx, username: str):
+    async def autoso_unblacklist(self, ctx, *, username: str):
         await self._autoso_discord(ctx, "unblacklist", username)
 
     @twitchautoso.command(name="list")
@@ -190,7 +218,7 @@ class AutoShoutoutsMixin:
                 text += f" | Page {page}/{len(pages)}; use {name} <page>."
             await self._send_twitch(gid, text, expected_broadcaster=bid)
             return
-        for line in await self._autoso_action(gid, bid, action, args.strip()):
+        for line in await self._autoso_bulk_action(gid, bid, action, args.strip()):
             await self._send_twitch(gid, line, expected_broadcaster=bid)
 
     async def _autoso_raid(self, gid, bid, event):

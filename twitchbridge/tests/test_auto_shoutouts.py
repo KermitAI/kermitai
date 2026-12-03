@@ -138,3 +138,59 @@ class AutoShoutoutTests(unittest.IsolatedAsyncioTestCase):
         pages = A["list_pages"](["username" + str(n) for n in range(1000)], "Auto shoutouts")
         self.assertGreater(len(pages), 1)
         self.assertTrue(all(len(page) <= 450 for page in pages))
+
+    async def test_bulk_add_deduplicates_and_keeps_valid_users_when_one_fails(self):
+        async def lookup(name):
+            if name == "missing":
+                raise module.BridgeError("Account not found")
+            return {"id": name + "-id", "login": name, "display_name": name.title()}
+        self.cog._lookup_twitch.side_effect = lookup
+        lines = await self.cog._autoso_bulk_action(1, "stream", "add", "alpha @alpha beta missing")
+        self.assertEqual(set(self.state()["users"]), {"alpha-id", "beta-id"})
+        self.assertEqual(self.cog._lookup_twitch.await_count, 3)
+        self.assertIn("Skipped/failed: 1", " ".join(lines))
+
+    async def test_bulk_remove_blacklist_unblacklist_and_existing_protections(self):
+        async def lookup(name):
+            return {"id": name, "login": name, "display_name": name.title()}
+        self.cog._lookup_twitch.side_effect = lookup
+        await self.cog._autoso_bulk_action(1, "stream", "add", "alpha beta gamma")
+        await self.cog._autoso_bulk_action(1, "stream", "blacklist", "alpha beta")
+        self.assertEqual(set(self.state()["blacklist"]), {"alpha", "beta"})
+        self.assertEqual(set(self.state()["users"]), {"gamma"})
+        await self.cog._autoso_bulk_action(1, "stream", "unblacklist", "alpha beta")
+        await self.cog._autoso_bulk_action(1, "stream", "add", "alpha beta")
+        await self.cog._autoso_bulk_action(1, "stream", "remove", "alpha beta")
+        self.assertEqual(set(self.state()["users"]), {"gamma"})
+
+    async def test_bulk_limits_reject_before_any_lookup_or_change(self):
+        with self.assertRaises(ValueError):
+            await self.cog._autoso_bulk_action(1, "stream", "add", " ".join("user" + str(i) for i in range(21)))
+        self.cog._lookup_twitch.assert_not_awaited()
+        self.assertEqual(self.cfg["auto_shoutouts"], {})
+
+    async def test_spaced_add_so_dispatches_and_enforces_moderator_permission(self):
+        self.cog.command_queue = asyncio.Queue()
+        mod = dict(self.event, badges=[{"set_id": "lead_moderator"}], message={"text": "!add so alpha beta"})
+        viewer = dict(self.event, message={"text": "!add so blocked1 blocked2"})
+        async def lookup(name):
+            return {"id": name, "login": name, "display_name": name.title()}
+        self.cog._lookup_twitch.side_effect = lookup
+        for event in (mod, viewer):
+            self.cog.command_queue.put_nowait((1, "stream", event))
+        task = asyncio.create_task(self.cog._command_loop())
+        await asyncio.wait_for(self.cog.command_queue.join(), 1)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual(set(self.state()["users"]), {"alpha", "beta"})
+        self.assertIn("Only moderators", self.cog._send_twitch.call_args.args[1])
+
+    async def test_discord_bulk_add_and_twitch_bulk_summary(self):
+        async def lookup(name):
+            return {"id": name, "login": name, "display_name": name.title()}
+        self.cog._lookup_twitch.side_effect = lookup
+        await self.cog.autoso_add(self.ctx, username="alpha beta")
+        mod = dict(self.event, badges=[{"set_id": "moderator"}])
+        await self.cog._autoso_twitch(1, "stream", mod, "removeso", "alpha beta")
+        self.assertFalse(self.state()["users"])
+        self.assertTrue(all(len(call.args[1]) <= 500 for call in self.cog._send_twitch.call_args_list))

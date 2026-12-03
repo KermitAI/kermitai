@@ -270,7 +270,8 @@ class Crates(commands.Cog):
                       "emoji": tier_config.get("emoji", "\U0001f4e6"),
                       "image": item.get("image"), "empty": name is None,
                       "item_emoji": item.get("emoji", CRATE_EMOJI), "reward_key": reward_key,
-                      "item_odds": self.item_odds(tier_config, bonus)}
+                      "item_odds": self.item_odds(tier_config, bonus),
+                      "messages": {**tier_config.get("tier_messages", {}), **tier_config.get("crate_messages", {})}}
             if record is not None:
                 receipts[redemption_id] = result
             # Award and redemption receipt commit together, before any announcement.
@@ -385,12 +386,30 @@ class Crates(commands.Cog):
                 embed.set_thumbnail(url=thumbnail)
             await ctx.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
+    @staticmethod
+    def reward_message(result, member, kind, default):
+        template = result.get("messages", {}).get(kind)
+        if not template:
+            return default
+        values = {
+            "{user}": member.mention,
+            "{crate}": discord.utils.escape_markdown(result["tier"]),
+            "{tier}": discord.utils.escape_markdown(result["tier"]),
+            "{item}": discord.utils.escape_markdown(result.get("name") or "nothing"),
+            "{value}": str(result["value"]),
+        }
+        # Replace placeholders in one pass so item names cannot introduce tokens.
+        return re.sub(r"\{(?:user|crate|tier|item|value)\}",
+                      lambda match: values[match.group()], template)
+
     def result_embed(self, result, member):
         empty = result.get("empty", result["name"] is None)
         embed = discord.Embed(
             title="Better luck next time!" if empty else "Congratulations!",
-            description=(f"{member.mention}, your **{result['tier']}** crate was empty this time." if empty else
-                         f"{member.mention}, your **{result['tier']}** crate contained **{discord.utils.escape_markdown(result['name'])}**!"),
+            description=self.reward_message(
+                result, member, "empty" if empty else "win",
+                f"{member.mention}, your **{result['tier']}** crate was empty this time." if empty else
+                f"{member.mention}, your **{result['tier']}** crate contained **{discord.utils.escape_markdown(result['name'])}**!"),
             colour=0x747F8D if empty else 0xF1C40F,
         )
         embed.add_field(name="Crate", value=f"{result.get('emoji', CRATE_EMOJI)} {result['tier']}")
@@ -411,7 +430,9 @@ class Crates(commands.Cog):
     def opening_embed(self, member, result, strip):
         embed = self.collection_embed(
             f"Opening {result['tier']} crate...",
-            f"{member.mention} is pulling the **{result['tier']}** crate!\n\n**▼ Selected item ▼**\n"
+            self.reward_message(result, member, "opening",
+                                f"{member.mention} is pulling the **{result['tier']}** crate!")
+            + "\n\n**▼ Selected item ▼**\n"
             + "  ·  ".join(f"**【{emoji}】**" if i == 3 else emoji for i, emoji in enumerate(strip)),
         )
         lines = [f"{item['emoji']} {discord.utils.escape_markdown(item['name'])}"
@@ -817,6 +838,14 @@ class Crates(commands.Cog):
             if not re.fullmatch(r"[a-z0-9-]{1,32}", tier):
                 raise ValueError("Invalid crate name.")
             crate = appearance(entry)
+            for field in ("tier_messages", "crate_messages"):
+                messages = entry.get(field, {})
+                if not isinstance(messages, dict) or any(
+                    key not in {"opening", "win", "empty"} or not isinstance(text, str)
+                    or not 1 <= len(text) <= 1500 for key, text in messages.items()
+                ):
+                    raise ValueError("Messages must use opening, win, or empty and contain 1-1500 characters.")
+                crate[field] = dict(messages)
             items = entry.get("items")
             if not isinstance(items, dict) or len(items) > 100:
                 raise ValueError("Each crate must have an item catalog with up to 100 items.")
@@ -894,6 +923,36 @@ class Crates(commands.Cog):
             await ctx.send("Import would exceed the 50-crate limit. No crates were imported.")
             return
         await ctx.send(f"Imported {len(additions)} crate(s). Skipped {len(catalog) - len(additions)} existing name(s).")
+
+    async def set_reward_message(self, ctx, tier, kind, text, field):
+        tier, kind = tier.lower(), kind.lower()
+        if kind not in {"opening", "win", "empty"}:
+            await ctx.send("Choose opening, win, or empty.")
+            return
+        if not 1 <= len(text) <= 1500:
+            await ctx.send("Messages must contain 1-1500 characters.")
+            return
+        async with self.lock(ctx.guild.id):
+            async with self.config.guild(ctx.guild).tiers() as tiers:
+                if tier not in tiers:
+                    await ctx.send("Tier/crate not found.")
+                    return
+                messages = tiers[tier].setdefault(field, {})
+                if text.lower() == "none":
+                    messages.pop(kind, None)
+                else:
+                    messages[kind] = text
+        await ctx.send("Message saved." if text.lower() != "none" else "Message cleared; fallback wording will apply.")
+
+    @crateset.command(name="tiermessage")
+    async def tiermessage(self, ctx, tier: str, kind: str, *, message: str):
+        """Set tier fallback wording: tiermessage <tier> opening|win|empty <text|none>."""
+        await self.set_reward_message(ctx, tier, kind, message, "tier_messages")
+
+    @crateset.command(name="cratemessage")
+    async def cratemessage(self, ctx, crate: str, kind: str, *, message: str):
+        """Set priority wording: cratemessage <crate> opening|win|empty <text|none>."""
+        await self.set_reward_message(ctx, crate, kind, message, "crate_messages")
 
     @crateset.command(name="tier")
     async def set_tier(self, ctx, tier: str, weight: float, emoji: Optional[str] = None):

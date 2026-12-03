@@ -41,8 +41,9 @@ class TextChannel:
 
 
 class Embed:
-    def __init__(self, *, description, color):
-        self.description, self.color = description, color
+    def __init__(self, *, description, color, title=None):
+        self.description, self.color, self.title = description, color, title
+        self.footer = types.SimpleNamespace(text=None)
     def set_footer(self, *, text):
         self.footer = types.SimpleNamespace(text=text)
 

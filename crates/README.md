@@ -329,3 +329,29 @@ Store receipts contain purchase IDs and reward snapshots and are removed with th
 Discord collection under Red user deletion. Preserve both Store orders and Crates
 receipts in backups to maintain safe recovery. The API is for trusted cogs only;
 it is not a public command for free rewards.
+
+
+## Custom messages
+
+Tier and crate currently refer to the same named catalog entry. Each entry can
+store tier fallback messages and higher-priority crate messages independently.
+
+- `[p]crateset tiermessage <tier> <opening|win|empty> <message|none>`
+- `[p]crateset cratemessage <crate> <opening|win|empty> <message|none>`
+
+For each message type, the crate override takes priority, followed by the tier
+message, followed by the original built-in wording. Use `none` to clear an
+override. Existing entries keep the original wording until you configure a message.
+
+Supported placeholders are `{user}`, `{crate}`, `{tier}`, `{item}`, and `{value}`.
+Messages accept Discord formatting and up to 1,500 characters. For example:
+
+```text
+[p]crateset tiermessage gems opening {user} is searching for precious gems!
+[p]crateset cratemessage gems win {user} uncovered **{item}**, worth {value}!
+[p]crateset cratemessage gems empty {user} found only dust. Better luck next time!
+```
+
+Exports include `tier_messages` and `crate_messages` on each tier entry.
+Older files without these fields use the built-in defaults. Import continues
+to skip crate names already present in the destination.

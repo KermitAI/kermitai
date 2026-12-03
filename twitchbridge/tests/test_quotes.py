@@ -160,3 +160,77 @@ class QuoteTests(unittest.IsolatedAsyncioTestCase):
         settings = Q["quote_settings"]({})
         self.assertFalse(settings["enabled"])
         self.assertEqual(settings["permission"], "moderator")
+
+    async def test_custom_layout_footer_and_title_expand_variables_and_keep_line_breaks(self):
+        await self.cog.quote_layout(self.ctx, text="Quote:\\n> {quote}\\nShared by @{username}")
+        await self.cog.quote_footer(self.ctx, text="{channel} | {date} | {quote_time} {timezone}")
+        await self.cog.quote_title(self.ctx, text="A quote from {user}")
+        await self.post("A wonderful moment")
+        embed = self.channel.send.call_args.kwargs["embed"]
+        self.assertEqual(embed.description, "Quote:\n> A wonderful moment\nShared by @viewer_name")
+        self.assertEqual(embed.title, "A quote from viewer_name")
+        self.assertRegex(embed.footer.text, r"^streamer \| \d{4}-\d{2}-\d{2} \| \d{2}:\d{2}:\d{2} UTC$")
+
+    async def test_quote_text_is_literal_even_when_it_contains_variables(self):
+        self.cog._public_text = AsyncMock()
+        await self.post("{counter} {urlfetch https://example.com/private}")
+        embed = self.channel.send.call_args.kwargs["embed"]
+        self.assertEqual(embed.description, "{counter} {urlfetch https://example.com/private}")
+        self.cog._public_text.assert_not_awaited()
+        self.assertEqual(self.cfg["response_counters"], {})
+
+    async def test_counters_increment_once_across_layout_fields(self):
+        self.cfg["quote_settings"].update(layout="#{counter:quotes}: {quote}", title="Quote {counter:quotes}", footer="Number {counter:quotes}")
+        await self.post()
+        embed = self.channel.send.call_args.kwargs["embed"]
+        self.assertTrue(embed.description.startswith("#1:"))
+        self.assertEqual(embed.title, "Quote 1")
+        self.assertEqual(embed.footer.text, "Number 1")
+        self.assertEqual(self.cfg["response_counters"], {"quotes": 1})
+
+    async def test_quote_preview_does_not_send_to_destination_or_change_counters_cooldowns(self):
+        self.cfg["quote_settings"].update(layout="{quote} #{counter:quotes}", footer="By {user}")
+        self.ctx.author = types.SimpleNamespace(id=99, display_name="Lee")
+        before = copy.deepcopy(self.cfg)
+        await self.cog.quote_preview(self.ctx, text="Preview content")
+        self.channel.send.assert_not_awaited()
+        embed = self.ctx.send.call_args.kwargs["embed"]
+        self.assertEqual(embed.description, "Preview content #1")
+        self.assertEqual(embed.footer.text, "By Lee")
+        self.assertEqual(self.cfg, before)
+        self.assertEqual(self.cog.cooldowns, {})
+
+    async def test_plain_mode_layout_and_footer_are_customizable(self):
+        self.cfg["quote_settings"].update(mode="message", title="Community quotes", layout="> {quote}", footer="Logged by @{username}")
+        await self.post("Hello!")
+        self.assertEqual(self.channel.send.call_args.args[0], "Community quotes\n\n> Hello!\n\nLogged by @viewer_name")
+
+    async def test_clear_and_reset_templates_keep_destination_and_permissions(self):
+        await self.cog.quote_clear_footer(self.ctx)
+        await self.cog.quote_clear_title(self.ctx)
+        await self.post()
+        embed = self.channel.send.call_args.kwargs["embed"]
+        self.assertIsNone(embed.footer.text)
+        await self.cog.quote_reset_layout(self.ctx)
+        for key in ("layout", "footer", "title"):
+            self.assertEqual(self.cfg["quote_settings"][key], Q["QUOTE_DEFAULTS"][key])
+        self.assertEqual(self.cfg["quote_settings"]["channel"], 123)
+        self.assertEqual(self.cfg["quote_settings"]["permission"], "everyone")
+
+    async def test_invalid_layout_and_oversized_output_are_rejected_without_posting(self):
+        await self.cog.quote_layout(self.ctx, text="No quote variable here")
+        self.assertIn("Include {quote}", self.ctx.send.call_args.args[0])
+        self.cfg["quote_settings"].update(mode="message", layout="{quote}" * 4 + "{counter}")
+        with self.assertRaises(ValueError):
+            await self.post("x" * 500)
+        self.channel.send.assert_not_awaited()
+        self.assertEqual(self.cfg["response_counters"], {})
+
+    async def test_followage_can_acquire_settings_lock_during_render_without_deadlock(self):
+        self.cfg["quote_settings"]["footer"] = "Following for {followage}"
+        async def followage(gid, uid):
+            async with self.cog.settings_lock:
+                return "2 months"
+        self.cog._followage = followage
+        await asyncio.wait_for(self.post(), 1)
+        self.assertEqual(self.channel.send.call_args.kwargs["embed"].footer.text, "Following for 2 months")

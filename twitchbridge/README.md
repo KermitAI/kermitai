@@ -1769,3 +1769,81 @@ Status reports the interval/mode, next deadline or live-stream wait reason, last
 queue/send outcome, time since the last successful send, and any recent delivery
 error. Runtime status and ordinary recurring countdowns restart when the cog/bot
 reloads; per-stream schedules retain their existing stream-start behavior.
+
+### Custom quote layout, title and footer
+
+Discord moderator+ commands (omit text to view a saved template):
+```
+.twitchquote layout **Quote:**\n> {quote}\nShared by @{username}
+.twitchquote footer Submitted by @{username} | {date} at {quote_time} {timezone}
+.twitchquote title Quotes from {channel}
+.twitchquote preview This is a sample quote!
+.twitchquote clearfooter
+.twitchquote cleartitle
+.twitchquote resetlayout
+```
+`layout` also accepts aliases `body` and `message`. The layout must include
+`{quote}` (or its alias `{text}`). Literal `\n` in a template creates a line break;
+actual multiline text is also supported. In embed mode the layout is the embed
+description; title and footer fill the corresponding embed fields. In plain mode
+nonempty title, body and footer are separated by blank lines. `resetlayout` restores
+the original formatting without changing the destination, permissions, mode, color,
+enable flag or cooldown. Existing setups retain the original body and UTC footer.
+
+Quote-specific fields:
+
+| Variable | Meaning |
+| --- | --- |
+| `{quote}` / `{text}` | The submitted quote, kept literal |
+| `{username}` | Submitter's Twitch login without @ |
+| `{user}` | Submitter's display name |
+| `{user_id}` | Submitter's Twitch user ID |
+| `{date}` | Submission date, YYYY-MM-DD in UTC |
+| `{quote_time}` | Submission time, HH:MM:SS in UTC |
+| `{timestamp}` | Combined UTC date and time, including UTC label |
+| `{timezone}` | UTC |
+| `{channel}` / `{channel_url}` | Linked broadcaster login / URL |
+| `{url}` | Submitter's Twitch channel URL |
+
+Other shared variables work in staff-authored templates, including stream fields,
+`{followage}`, `{streak}`, choices, counters, countdowns, weather and location time.
+Use `{time Europe/Helsinki}` for a chosen local date/time. `{args}` is the submitted
+quote text. Identical random expressions reuse their result across fields; the same
+counter increments once per accepted render even if used in body, title and footer.
+Preview posts only to the invoking Discord channel, does not consume counters or
+cooldowns, and performs normal external variable lookups. Submitted viewer text is
+never reinterpreted as variables. Discord mentions remain disabled.
+
+Saved body templates allow 4000 characters. Rendered embed limits are body 3500,
+footer 1800 and title 256; plain-message limits are body 1200, footer 500 and title
+256, keeping the combined post within Discord limits. Oversized renders are rejected
+rather than truncating the quote. Footer/title can be removed explicitly with the
+clear commands. All formatting settings are saved per linked broadcaster's server.
+
+### Bulk auto-shoutout management
+
+Twitch moderators, Lead Moderators and broadcasters may manage up to 20 accounts
+at a time (space-separated, optional @ prefixes; commas also accepted):
+```
+!addso username1 username2 username3
+!add so username1 username2 username3
+!removeso username1 username2
+!blacklistso username1 username2
+!unblacklistso username1 username2
+!listblacklistso [page]
+!listso [page]
+```
+`!add so` is a spaced alias for `!addso`. Other `!add` arguments still reach a
+custom command named add, if configured; only its `so` subcommand is intercepted.
+`!delso` remains an alias for `!removeso`. List commands retain their existing
+paging and permissions: `listso` is public, blacklist viewing is moderator+.
+Mutating commands remain moderator+, including their spaced alias.
+
+Repeated equivalent usernames in one request are processed once. Failed or
+blacklisted accounts are skipped with an explanation, while successful changes
+are kept. More than 20 input usernames is rejected before changing any accounts.
+Single-user syntax continues working. Discord `.twitchautoso add/remove/blacklist/
+unblacklist <users...>` supports the same bulk input with its existing staff checks.
+Blacklisting still removes saved entries and prevents raid re-adds; unblacklisting
+does not automatically add accounts back. All changes stay scoped to the linked
+broadcaster and recheck that route before each saved mutation.

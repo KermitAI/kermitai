@@ -39,13 +39,14 @@ def duration_text(seconds):
     return f"{seconds // 3600}h {(seconds % 3600) // 60}m {seconds % 60}s"
 
 
-def apply_response(template, values, counters, source, counter_keys=None, extended=None):
+def apply_response(template, values, counters, source, counter_keys=None, extended=None, increment=True):
     keys = {match[1] or source for match in COUNTER.finditer(template)}
     counter_keys = counter_keys or {}
     keys = {counter_keys.get(key, key) for key in keys}
     updated = dict(counters)
-    for key in keys:
-        updated[key] = updated.get(key, 0) + 1
+    if increment:
+        for key in keys:
+            updated[key] = updated.get(key, 0) + 1
     # One pass: fetched text and viewer input are never interpreted as variables.
     pattern = re.compile(DYNAMIC.pattern + r"|\{counter(?::[a-z0-9_]{1,32})?\}|\{[a-z_]+\}")
     def replace(match):
@@ -155,7 +156,10 @@ class ResponseToolsMixin(ExtraVariablesMixin):
             pass
         return "Unknown game"
 
-    async def _render_shared(self, guild_id, template, *, user="", args="", source="response", twitch_id=None, login=None, extra=None, truncate=False, target_identity=None, preview=False):
+    async def _render_shared(self, guild_id, template, *, user="", args="", source="response", twitch_id=None, login=None, extra=None, truncate=False, target_identity=None, preview=False, preserve_lines=False, limits=None):
+        batch = isinstance(template, dict)
+        templates = template if batch else {"text": template}
+        template = "\n".join(templates.values())
         values = {"user": user, "args": args, "target": target_mention(args), "url": "https://twitch.tv/" + login if login and re.fullmatch(r"[a-zA-Z0-9_]{1,25}", login) else "", "streak": 0}
         target = values["target"]
         values["targeturl"] = "https://twitch.tv/" + target[1:] if target else ""
@@ -182,13 +186,24 @@ class ResponseToolsMixin(ExtraVariablesMixin):
                 values["streak"] = viewer.get("streak", 0)
             values.update(extra or {})
             counters = cfg.get("response_counters", {}) if COUNTER.search(template) else {}
-            text, updated = apply_response(template, values, counters, source, counter_keys, extended)
-            if truncate:
-                text = " ".join(text.split())[:500]
-            text = chat_text(text)
+            _, updated = apply_response(template, values, counters, source, counter_keys, extended)
+            rendered = {}
+            for field, part in templates.items():
+                text, _ = apply_response(part, values, updated, source, counter_keys, extended, increment=False)
+                if truncate:
+                    text = " ".join(text.split())[:500]
+                if preserve_lines:
+                    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+                    if any(ord(char) < 32 and char not in "\n\t" for char in text):
+                        raise ValueError("Rendered layout contains unsupported control characters.")
+                    if len(text) > (limits or {}).get(field, 500):
+                        raise ValueError(f"Rendered {field} is too long for the configured quote format.")
+                else:
+                    text = chat_text(text)
+                rendered[field] = text
             if updated != counters and not preview:
                 await group.response_counters.set(updated)
-            return text
+            return rendered if batch else rendered["text"]
 
     async def _observe_stream(self, guild_id, stream):
         async with self._tool_lock(guild_id):
