@@ -20,6 +20,7 @@ from .stream_tools import StreamToolsMixin, FIRST_DEFAULTS, STREAK_DEFAULTS
 from .ads import AD_DEFAULTS
 from .channel_edit import ChannelEditMixin, CHANNEL_COMMANDS
 from .global_commands import GlobalCommandsMixin
+from .command_destinations import CommandDestinationsMixin, parse_destination, destination_label
 from .global_triggers import GlobalTriggersMixin
 from .auto_shoutouts import AutoShoutoutsMixin, AUTOSO_DEFAULTS, AUTOSO_COMMANDS
 from .quotes import QuotesMixin, QUOTE_DEFAULTS
@@ -31,7 +32,7 @@ SOCKET = "wss://eventsub.wss.twitch.tv/ws"
 SCOPES = " ".join(sorted(BOT_SCOPES))
 
 
-class TwitchBridge(AutoShoutoutsMixin, GlobalTriggersMixin, PersonalToolsMixin, QuotesMixin, GlobalCommandsMixin, ChannelEditMixin, StreamToolsMixin, ChannelEventsMixin, CommunityMixin, commands.Cog):
+class TwitchBridge(CommandDestinationsMixin, AutoShoutoutsMixin, GlobalTriggersMixin, PersonalToolsMixin, QuotesMixin, GlobalCommandsMixin, ChannelEditMixin, StreamToolsMixin, ChannelEventsMixin, CommunityMixin, commands.Cog):
     """Connect Twitch broadcasters to Discord servers (bot owner only)."""
 
     def __init__(self, bot):
@@ -622,7 +623,7 @@ class TwitchBridge(AutoShoutoutsMixin, GlobalTriggersMixin, PersonalToolsMixin, 
     def _command_lock(self, guild_id):
         return self.command_locks.setdefault(guild_id, asyncio.Lock())
 
-    async def _prepare_command(self, guild_id, name, args, platform, level, user, broadcaster_id=None, twitch_id=None, twitch_login=None, discord_owner=False):
+    async def _prepare_command(self, guild_id, name, args, platform, level, user, broadcaster_id=None, twitch_id=None, twitch_login=None, discord_owner=False, with_route=False):
         async with self._command_lock(guild_id):
             cfg = await self.config.guild_from_id(guild_id).all()
             if not cfg["enabled"] or (broadcaster_id is not None and cfg["broadcaster_id"] != broadcaster_id):
@@ -652,6 +653,9 @@ class TwitchBridge(AutoShoutoutsMixin, GlobalTriggersMixin, PersonalToolsMixin, 
             for old in list(self.cooldowns):
                 if self.cooldowns[old] <= now:
                     self.cooldowns.pop(old, None)
+            if with_route:
+                return {"text": text, "canonical": name, "requested_name": requested_name, "scope": scope,
+                        "record": copy.deepcopy(record), "broadcaster_id": cfg["broadcaster_id"]}
             return text
 
     async def _send_twitch(self, guild_id, text, expected_broadcaster=None, *, announcement=False, event_guard=None, automation_guard=None, countdown_guard=None):
@@ -810,10 +814,10 @@ class TwitchBridge(AutoShoutoutsMixin, GlobalTriggersMixin, PersonalToolsMixin, 
                     continue
                 await self._record_presence(guild_id, broadcaster_id, event)
                 text = await self._prepare_command(guild_id, *parsed, "twitch", twitch_level(event),
-                                                   event.get("chatter_user_name", "viewer"), broadcaster_id, event.get("chatter_user_id"), event.get("chatter_user_login"))
+                                                   event.get("chatter_user_name", "viewer"), broadcaster_id, event.get("chatter_user_id"), event.get("chatter_user_login"), with_route=True)
                 if text:
-                    await self._send_twitch(guild_id, text, expected_broadcaster=broadcaster_id)
-            except (BridgeError, ValueError) as exc:
+                    await self._deliver_custom_command(guild_id, text, "twitch")
+            except (BridgeError, ValueError, discord.HTTPException) as exc:
                 self.command_status = str(exc)
             finally:
                 self.command_queue.task_done()
@@ -844,9 +848,9 @@ class TwitchBridge(AutoShoutoutsMixin, GlobalTriggersMixin, PersonalToolsMixin, 
             linked = cfg.get("member_links", {}).get(str(message.author.id), {})
             text = await self._prepare_command(message.guild.id, *parsed, "discord", level, message.author.display_name,
                                                twitch_id=linked.get("twitch_id"), twitch_login=linked.get("login"),
-                                               discord_owner=await self.bot.is_owner(message.author))
+                                               discord_owner=await self.bot.is_owner(message.author), with_route=True)
             if text:
-                await message.channel.send(text, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+                await self._deliver_custom_command(message.guild.id, text, "discord", source_channel=message.channel)
         except (BridgeError, ValueError, discord.HTTPException) as exc:
             self.command_status = str(exc) if isinstance(exc, (BridgeError, ValueError)) else "Discord command reply failed"
 
@@ -941,13 +945,33 @@ class TwitchBridge(AutoShoutoutsMixin, GlobalTriggersMixin, PersonalToolsMixin, 
         label = "global" if global_scope else "local"
         if global_scope and resolve_custom_command(cfg.get("custom_commands", {}), requested)[1] is not None:
             label += "; overridden here by a local command"
-        await ctx.send(f"Preview ({label}, {canonical}): {text}",
+        await ctx.send(f"Preview ({label}, {canonical}; destination={destination_label(record) if not global_scope else 'twitch'}): {text}",
                        allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
 
     @twitchcommand.command(name="preview")
     async def command_preview(self, ctx, name: str, *, args: str = ""):
         """Preview a local command here without sending to Twitch or saving counters."""
         await self._preview_custom_command(ctx, name, args)
+
+    @twitchcommand.command(name="destination")
+    async def command_destination(self, ctx, name: str, destination: str = None):
+        """Set/show reply, twitch or discord=<channel ID>; invocation platform is separate."""
+        if destination is None:
+            records = await self.config.guild(ctx.guild).custom_commands()
+            canonical, record = resolve_custom_command(records, name.lower().lstrip("!"))
+            if record is None:
+                await ctx.send("Local custom command not found.")
+                return
+            await ctx.send(f"{canonical}: destination={destination_label(record)}", allowed_mentions=discord.AllowedMentions.none())
+            return
+        try:
+            dest = parse_destination(destination)
+            if dest["type"] == "discord":
+                self._command_destination_channel(ctx.guild, dest["channel"])
+        except (ValueError, BridgeError) as exc:
+            await ctx.send(str(exc))
+            return
+        await self._edit_command(ctx, name, "destination", dest)
 
     @twitchcommand.command(name="platform")
     async def command_platform(self, ctx, name: str, platform: str):
@@ -1012,7 +1036,7 @@ class TwitchBridge(AutoShoutoutsMixin, GlobalTriggersMixin, PersonalToolsMixin, 
         lines = []
         for name, record in sorted(records.items()):
             aliases = ", ".join(record.get("aliases", [])) or "none"
-            lines.append(f"{name}: {record['platform']} | {record['permission']} | {record['cooldown']}s | aliases: {aliases}")
+            lines.append(f"{name}: {record['platform']} | {record['permission']} | {record['cooldown']}s | aliases: {aliases} | destination: {destination_label(record)}")
         await self._send_command_lines(ctx, lines or ["No custom commands configured."])
 
     @twitchcommand.group(name="alias", invoke_without_command=True)

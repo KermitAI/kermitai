@@ -196,7 +196,7 @@ class AutoShoutoutsMixin:
 
     async def _autoso_twitch(self, gid, bid, event, name, args):
         action = AUTOSO_COMMANDS[name]
-        if action != "list" and twitch_level(event) < 1:
+        if twitch_level(event) < 1:
             raise BridgeError("Only moderators and the broadcaster can manage auto-shoutout accounts.")
         cfg = await self.config.guild_from_id(gid).all()
         if not cfg["enabled"] or cfg["broadcaster_id"] != bid:

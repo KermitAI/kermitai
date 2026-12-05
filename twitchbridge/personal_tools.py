@@ -11,7 +11,14 @@ from .permissions import staff_only
 from .policy import chat_text, template_text, twitch_level
 
 OWNER_GREETING = {"enabled": False, "message": "My owner {user} is here! Welcome back!"}
-COUNTDOWN_DEFAULTS = {"enabled": True, "permission": "everyone"}
+COUNTDOWN_DEFAULTS = {"enabled": True, "permission": "moderator"}
+
+
+def countdown_settings(cfg):
+    settings = {**COUNTDOWN_DEFAULTS, **cfg.get("countdown_settings", {})}
+    if settings["permission"] == "everyone":
+        settings["permission"] = "moderator"
+    return settings
 
 
 def countdown_seconds(value):
@@ -73,7 +80,7 @@ class PersonalToolsMixin:
         async with self.settings_lock:
             group = self.config.guild(ctx.guild)
             cfg = await group.all()
-            settings = {**COUNTDOWN_DEFAULTS, **cfg.get("countdown_settings", {})}
+            settings = countdown_settings(cfg)
             settings.update(updates)
             await group.countdown_settings.set(settings)
             if updates.get("enabled") is False:
@@ -90,15 +97,15 @@ class PersonalToolsMixin:
     @twitchcountdown.command(name="permission")
     async def countdown_permission(self, ctx, permission: str):
         permission = permission.lower()
-        if permission not in ("everyone", "moderator", "broadcaster"):
-            await ctx.send("Choose everyone, moderator, or broadcaster.")
+        if permission not in ("moderator", "broadcaster"):
+            await ctx.send("Choose moderator or broadcaster. Twitch countdowns require moderator access or above.")
             return
         await self._set_countdown(ctx, permission=permission)
 
     @twitchcountdown.command(name="status")
     async def countdown_status(self, ctx):
         cfg = await self.config.guild(ctx.guild).all()
-        settings = {**COUNTDOWN_DEFAULTS, **cfg.get("countdown_settings", {})}
+        settings = countdown_settings(cfg)
         count = sum(key[0] == ctx.guild.id for key in self.pending_countdowns)
         await ctx.send(f"Countdowns enabled: {settings['enabled']} | Permission: {settings['permission']} | Pending: {count}/20. Pending countdowns clear on bot restart/cog reload.")
 
@@ -124,11 +131,11 @@ class PersonalToolsMixin:
         cfg = await self.config.guild_from_id(guild_id).all()
         if not cfg["enabled"] or cfg["broadcaster_id"] != broadcaster_id:
             raise BridgeError("The Twitch connection is paused or the broadcaster changed.")
-        settings = {**COUNTDOWN_DEFAULTS, **cfg.get("countdown_settings", {})}
+        settings = countdown_settings(cfg)
         if not settings["enabled"]:
             raise BridgeError("Countdown timers are disabled on this channel.")
         level = twitch_level(event)
-        if level < {"everyone": 0, "moderator": 1, "broadcaster": 2}[settings["permission"]]:
+        if level < {"moderator": 1, "broadcaster": 2}[settings["permission"]]:
             raise BridgeError("You do not have permission to use countdown timers here.")
         uid = event.get("chatter_user_id")
         if not uid:

@@ -1616,7 +1616,7 @@ Twitch moderator/Lead Moderator/broadcaster commands:
 !unblacklistso username
 !listblacklistso [page]
 ```
-Everyone can view the public saved list using `!listso [page]`. Twitch lists send
+Twitch moderators, Lead Moderators and the broadcaster can view the saved list using `!listso [page]`. Twitch lists send
 one page at a time with a five-second shared per-command cooldown. The configured
 Twitch prefix applies. Discord `remove` also has a `delete` alias.
 
@@ -1836,7 +1836,7 @@ at a time (space-separated, optional @ prefixes; commas also accepted):
 `!add so` is a spaced alias for `!addso`. Other `!add` arguments still reach a
 custom command named add, if configured; only its `so` subcommand is intercepted.
 `!delso` remains an alias for `!removeso`. List commands retain their existing
-paging and permissions: `listso` is public, blacklist viewing is moderator+.
+paging and permissions: `listso` and blacklist viewing are moderator+.
 Mutating commands remain moderator+, including their spaced alias.
 
 Repeated equivalent usernames in one request are processed once. Failed or
@@ -1847,3 +1847,47 @@ unblacklist <users...>` supports the same bulk input with its existing staff che
 Blacklisting still removes saved entries and prevents raid re-adds; unblacklisting
 does not automatically add accounts back. All changes stay scoped to the linked
 broadcaster and recheck that route before each saved mutation.
+
+`!listso`, including all pages, now requires Twitch moderator/Lead Moderator or broadcaster access; regular viewers cannot use it.
+
+### Twitch countdown moderator access
+
+All Twitch `!timer` actions (create, list and cancel) now require moderator,
+Lead Moderator or broadcaster access. Legacy `everyone` settings are treated as
+`moderator`; status shows the effective permission. `.twitchcountdown permission`
+accepts only `moderator` or the stricter `broadcaster` setting. Discord recurring
+`.twitchtimer` setup remains moderator+. This supersedes earlier public-countdown
+examples in this reference.
+
+### Custom command output destinations
+
+Discord moderator+ can set a destination for each local custom command:
+```
+.twitchcommand destination test discord=123456789012345678
+.twitchcommand destination test discord=<#123456789012345678>
+.twitchcommand destination test twitch
+.twitchcommand destination test reply
+.twitchcommand destination test
+```
+`discord=<channel ID>` posts only in that text channel in the current linked
+Discord server, whether invoked in Twitch or Discord. `twitch` posts only in the
+linked broadcaster's Twitch chat. `reply` (also `default`) restores the legacy
+behavior: Twitch invocations reply in Twitch, Discord invocations in their source
+channel. Omit the destination to view it. Alias names update the same underlying
+command. The command list and previews show the destination. Previews always stay
+in the requesting Discord channel and do not route to the configured destination.
+
+Invocation platform remains separate. For a Twitch-only command that posts to
+Discord, keep its platform `twitch` and set `discord=<ID>`. To invoke from Discord
+and post to Twitch, enable `discord` or `both` as the platform and set destination
+`twitch`. Existing Discord registered-command conflict checks still apply when
+allowing Discord invocation. Owner-only command settings remain bot-owner-only.
+
+Only same-server Discord text channels with View Channel and Send Messages for
+Paimon are accepted. Destination access and saved command/link settings are
+rechecked before sending. Changed/deleted destinations, permissions failures or
+changed command definitions abort output with no fallback to another channel.
+Mentions and link previews are disabled for Discord output. Existing response
+length/variables/permissions/cooldowns still apply. Failed delivery can consume a
+counter/cooldown as with existing Twitch sends. Global commands stay Twitch-only;
+importing a local definition into the global library discards its local destination.

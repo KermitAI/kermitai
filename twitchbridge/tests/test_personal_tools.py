@@ -18,6 +18,7 @@ class PersonalToolsTests(unittest.IsolatedAsyncioTestCase):
         self.cog.config.owner_twitch.value = {"user_id": "viewer", "login": "viewer"}
         self.cog.config.owner_greeting.value = {"enabled": True, "message": "My owner {user} has arrived!"}
         self.cog.bot = types.SimpleNamespace(get_guild=lambda gid: self.guild, cog_disabled_in_guild=AsyncMock(return_value=False))
+        self.event = dict(self.event, badges=[{"set_id": "moderator"}])
         self.ctx = types.SimpleNamespace(guild=self.guild, send=AsyncMock())
 
     async def asyncTearDown(self):
@@ -111,7 +112,7 @@ class PersonalToolsTests(unittest.IsolatedAsyncioTestCase):
     async def test_countdown_permissions_and_cancel_ownership(self):
         await self.cog._countdown_command(1, "stream", self.event, "1h Reminder")
         ident = next(iter(self.cog.pending_countdowns))[1]
-        stranger = dict(self.event, chatter_user_id="stranger")
+        stranger = dict(self.event, chatter_user_id="stranger", badges=[])
         with self.assertRaises(module.BridgeError):
             await self.cog._countdown_command(1, "stream", stranger, "cancel " + ident)
         await self.cog._countdown_command(1, "stream", self.event, "cancel " + ident)
@@ -127,3 +128,20 @@ class PersonalToolsTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(item["task"], return_exceptions=True)
         self.assertFalse(self.cog.pending_countdowns)
         self.cog._send_twitch.assert_not_awaited()
+
+    async def test_viewers_cannot_use_any_timer_action_even_with_legacy_everyone_setting(self):
+        self.cfg["countdown_settings"] = {"enabled": True, "permission": "everyone"}
+        viewer = dict(self.event, badges=[])
+        for args in ("", "1m Reminder", "list", "cancel example"):
+            with self.subTest(args=args), self.assertRaises(module.BridgeError):
+                await self.cog._countdown_command(1, "stream", viewer, args)
+        self.assertFalse(self.cog.pending_countdowns)
+        await self.cog.countdown_status(self.ctx)
+        self.assertIn("Permission: moderator", self.ctx.send.call_args.args[0])
+
+    async def test_mod_lead_mod_and_broadcaster_can_list_timers(self):
+        for event in (self.event, dict(self.event, badges=[{"set_id": "lead_moderator"}]),
+                      dict(self.event, badges=[], chatter_user_id="stream", broadcaster_user_id="stream")):
+            self.assertEqual(await self.cog._countdown_command(1, "stream", event, "list"), "No pending timers.")
+        await self.cog.countdown_permission(self.ctx, "everyone")
+        self.assertIn("Choose moderator or broadcaster", self.ctx.send.call_args.args[0])

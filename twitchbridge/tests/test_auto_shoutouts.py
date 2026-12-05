@@ -78,13 +78,15 @@ class AutoShoutoutTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(task, return_exceptions=True)
         self.assertEqual(self.cog._send_twitch.call_args.args[1], "Go follow @viewer at https://twitch.tv/viewer! Amazing person!")
 
-    async def test_twitch_management_requires_mod_or_lead_mod_and_list_is_public(self):
+    async def test_twitch_management_and_list_require_mod_or_lead_mod(self):
         with self.assertRaises(module.BridgeError):
             await self.cog._autoso_twitch(1, "stream", self.event, "addso", "viewer")
         for badge in ("moderator", "lead_moderator"):
             event = dict(self.event, badges=[{"set_id": badge}])
             await self.cog._autoso_twitch(1, "stream", event, "addso", "viewer")
-        await self.cog._autoso_twitch(1, "stream", self.event, "listso", "")
+        with self.assertRaises(module.BridgeError):
+            await self.cog._autoso_twitch(1, "stream", self.event, "listso", "")
+        await self.cog._autoso_twitch(1, "stream", event, "listso", "")
         self.assertIn("@viewer", self.cog._send_twitch.call_args.args[1])
 
     async def test_offline_disabled_wrong_route_or_raid_capture_disabled_has_no_effect(self):
@@ -194,3 +196,13 @@ class AutoShoutoutTests(unittest.IsolatedAsyncioTestCase):
         await self.cog._autoso_twitch(1, "stream", mod, "removeso", "alpha beta")
         self.assertFalse(self.state()["users"])
         self.assertTrue(all(len(call.args[1]) <= 500 for call in self.cog._send_twitch.call_args_list))
+
+    async def test_listso_access_includes_broadcaster_but_excludes_regular_viewers_and_vips(self):
+        for event in (self.event, dict(self.event, badges=[{"set_id": "vip"}])):
+            with self.assertRaises(module.BridgeError):
+                await self.cog._autoso_twitch(1, "stream", event, "listso", "2")
+        for event in (dict(self.event, badges=[{"set_id": "moderator"}]),
+                      dict(self.event, badges=[{"set_id": "lead_moderator"}]),
+                      dict(self.event, chatter_user_id="stream", broadcaster_user_id="stream")):
+            self.cog.cooldowns.clear()
+            await self.cog._autoso_twitch(1, "stream", event, "listso", "")
