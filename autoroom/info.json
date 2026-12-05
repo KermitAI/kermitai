@@ -1,0 +1,29 @@
+{
+    "name": "AutoRoom",
+    "author": [
+        "PhasecoreX"
+    ],
+    "short": "Automatic voice channel management.",
+    "description": "This cog facilitates automatic voice channel creation. When a member joins an AutoRoom Source (voice channel), this cog will move them to a brand new AutoRoom that they have control over. Once everyone leaves the AutoRoom, it is automatically deleted.",
+    "install_msg": "Thanks for installing AutoRoom! Use `[p]help autoroomset` to configure voice room sources. See the [setup guide](https://github.com/KermitAI/kermitai/tree/main/autoroom#readme).",
+    "requirements": [
+        "func-timeout",
+        "jinja2"
+    ],
+    "tags": [
+        "audio",
+        "auto",
+        "automated",
+        "automatic",
+        "channel",
+        "room",
+        "voice"
+    ],
+    "min_bot_version": "3.5.0",
+    "min_python_version": [
+        3,
+        11,
+        0
+    ],
+    "end_user_data_statement": "This cog does not persistently store data or metadata about users."
+}
