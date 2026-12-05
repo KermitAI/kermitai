@@ -4,20 +4,22 @@ import os
 
 import discord
 from discord import app_commands
-from redbot.core import commands
+from cryptography.fernet import Fernet
+from redbot.core import Config, commands
+from redbot.core.data_manager import cog_data_path
 
 log = logging.getLogger("red.kermitai.personalbot")
 
 
 class PersonalClient(discord.Client):
-    def __init__(self, guild_id, primary_bot_id):
+    def __init__(self, guild_id):
         intents = discord.Intents.none()
         intents.guilds = True
         intents.guild_messages = True
         intents.message_content = True
         super().__init__(intents=intents)
         self.guild_id = guild_id
-        self.primary_bot_id = primary_bot_id
+        self.active = False
         self.tree = app_commands.CommandTree(self)
         self.tree.add_command(
             app_commands.Command(
@@ -28,9 +30,7 @@ class PersonalClient(discord.Client):
             guild=discord.Object(id=guild_id),
         )
 
-    async def setup_hook(self):
-        if self.user.id == self.primary_bot_id:
-            raise ValueError("The Paimon application cannot be a custom bot.")
+    async def register_probe(self):
         # Upsert only our command. A tree sync would replace other guild commands.
         command = self.tree.get_command(
             "personalbot-ping", guild=discord.Object(id=self.guild_id)
@@ -40,13 +40,13 @@ class PersonalClient(discord.Client):
         )
 
     async def ping(self, interaction: discord.Interaction):
-        await interaction.response.send_message(
-            "Connected to Paimon.", ephemeral=True
-        )
+        message = "Connected to Paimon." if self.active else "Connection unavailable."
+        await interaction.response.send_message(message, ephemeral=True)
 
     async def on_message(self, message):
         if (
-            message.guild is not None
+            self.active
+            and message.guild is not None
             and message.guild.id == self.guild_id
             and not message.author.bot
             and message.content.strip() == "!personalbot-ping"
@@ -54,82 +54,259 @@ class PersonalClient(discord.Client):
             await message.reply("Connected to Paimon.", mention_author=False)
 
 
+class LinkError(Exception):
+    """A setup failure safe to show to the bot owner."""
+
+
+class TokenForm(discord.ui.Modal, title="Connect a custom Discord bot"):
+    token = discord.ui.TextInput(label="Custom bot token", max_length=200)
+
+    def __init__(self, cog, guild_id, rotate):
+        super().__init__(timeout=300)
+        self.cog = cog
+        self.guild_id = guild_id
+        self.rotate = rotate
+
+    async def on_submit(self, interaction):
+        if not await self.cog.authorize(interaction):
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            await self.cog.save_link(self.guild_id, self.token.value.strip(), self.rotate)
+        except LinkError as exc:
+            message = str(exc)
+        except Exception as exc:
+            log.error("Custom bot setup failed for guild %s (%s).", self.guild_id, type(exc).__name__)
+            message = "Setup failed. Check Paimon's logs for the error type."
+        else:
+            message = f"Custom bot connected for guild `{self.guild_id}`."
+        await interaction.followup.send(message, ephemeral=True)
+
+
 class PersonalBot(commands.Cog):
     """Manage custom Discord identities inside the current Red process."""
 
+    personalbot = app_commands.Group(
+        name="personalbot", description="Manage Paimon's custom Discord identities."
+    )
+
     def __init__(self, bot):
         self.bot = bot
+        self.config = Config.get_conf(self, identifier=381097224566903417)
+        self.config.register_global(links={})
+        self.key_path = cog_data_path(self) / "personalbot.key"
         self.clients = {}
-        self._startup = None
+        self.lock = asyncio.Lock()
+        self.closing = False
 
     async def cog_load(self):
-        self._startup = asyncio.create_task(self._start_after_red())
+        self.startup = asyncio.create_task(self.restore_links())
 
     async def cog_unload(self):
-        self._startup.cancel()
-        await asyncio.gather(self._startup, return_exceptions=True)
-        await asyncio.gather(
-            *(self._stop(guild_id) for guild_id in tuple(self.clients))
-        )
+        self.closing = True
+        self.startup.cancel()
+        await asyncio.gather(self.startup, return_exceptions=True)
+        async with self.lock:
+            clients = tuple(self.clients.values())
+            self.clients.clear()
+            await asyncio.gather(*(self.stop(entry) for entry in clients))
 
-    async def _start_after_red(self):
+    def cipher(self, *, create=False):
+        if create and not self.key_path.exists():
+            with os.fdopen(
+                os.open(self.key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                "wb",
+            ) as key_file:
+                key_file.write(Fernet.generate_key())
+        return Fernet(self.key_path.read_bytes())
+
+    async def restore_links(self):
         await self.bot.wait_until_ready()
-        for key in sorted(os.environ):
-            guild = key.removeprefix("PAIMON_PERSONALBOT_TOKEN_")
-            if not key.startswith("PAIMON_PERSONALBOT_TOKEN_") or not (
-                guild.isascii() and guild.isdecimal() and 0 < int(guild) < 2**64
-            ):
-                continue
-            token = os.environ[key].strip()
-            if not token:
-                continue
-            guild_id = int(guild)
-            if guild_id in self.clients:
-                continue
-            client = PersonalClient(guild_id, self.bot.user.id)
-            task = asyncio.create_task(self._run(client, token))
-            self.clients[guild_id] = (client, task)
+        async with self.lock:
+            for guild_id, record in (await self.config.links()).items():
+                try:
+                    token = self.cipher().decrypt(record["token"].encode()).decode()
+                    entry = await self.connect(int(guild_id), token, record["application_id"])
+                except Exception as exc:
+                    log.error("Custom bot restore failed for guild %s (%s).", guild_id, type(exc).__name__)
+                else:
+                    self.activate(int(guild_id), entry)
 
-    async def _run(self, client, token):
+    async def connect(self, guild_id, token, expected_application=None):
+        client = PersonalClient(guild_id)
+        gateway = ready = None
+        connected = False
         try:
-            await client.login(token)
-            await client.connect()
-        except Exception as exc:
-            log.error(
-                "Custom bot for guild %s stopped (%s).",
-                client.guild_id,
-                type(exc).__name__,
+            await asyncio.wait_for(client.login(token), timeout=15)
+            if client.user.id == self.bot.user.id:
+                raise LinkError("Use a separate Discord application for the custom bot.")
+            if expected_application is not None and client.application_id != expected_application:
+                raise LinkError("Use a refreshed token from the same application.")
+            gateway = asyncio.create_task(client.connect())
+            ready = asyncio.create_task(client.wait_until_ready())
+            finished, _ = await asyncio.wait(
+                (gateway, ready), timeout=20, return_when=asyncio.FIRST_COMPLETED
             )
+            if gateway in finished:
+                await gateway
+                raise LinkError("The custom bot disconnected during setup.")
+            if ready not in finished:
+                raise LinkError("The custom bot did not become ready in time.")
+            await ready
+            guild = client.get_guild(guild_id)
+            if guild is None or guild.unavailable:
+                raise LinkError("Invite the custom bot to the selected server first.")
+            await asyncio.wait_for(client.register_probe(), timeout=15)
+            connected = True
+            return client, gateway
+        except discord.LoginFailure:
+            raise LinkError("Discord rejected the custom bot token.") from None
+        except discord.PrivilegedIntentsRequired:
+            raise LinkError("Enable Message Content Intent on the custom Discord application.") from None
+        except asyncio.TimeoutError:
+            raise LinkError("Discord took too long to respond. Try again.") from None
         finally:
-            await client.close()
+            if ready is not None and not ready.done():
+                ready.cancel()
+                await asyncio.gather(ready, return_exceptions=True)
+            if not connected:
+                await self.stop((client, gateway))
 
-    async def _stop(self, guild_id):
-        client, task = self.clients.pop(guild_id)
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    @staticmethod
+    async def stop(entry):
+        client, gateway = entry
+        client.active = False
+        if gateway is not None:
+            gateway.cancel()
+            await asyncio.gather(gateway, return_exceptions=True)
         await client.close()
 
+    def activate(self, guild_id, entry):
+        client, gateway = entry
+        self.clients[guild_id] = entry
+        client.active = True
+        gateway.add_done_callback(lambda task: self.gateway_finished(guild_id, task))
+
+    @staticmethod
+    def gateway_finished(guild_id, task):
+        if not task.cancelled() and (error := task.exception()) is not None:
+            log.error("Custom bot gateway stopped for guild %s (%s).", guild_id, type(error).__name__)
+
     def client_for_guild(self, guild_id):
-        """Return the connected client for a guild, when available."""
         entry = self.clients.get(guild_id)
-        if entry is None:
-            return None
-        client, task = entry
-        if not task.done() and client.is_ready() and client.get_guild(guild_id):
-            return client
+        if entry is not None:
+            client, gateway = entry
+            guild = client.get_guild(guild_id)
+            if client.active and not gateway.done() and client.is_ready() and guild and not guild.unavailable:
+                return client
         return None
+
+    async def save_link(self, guild_id, token, rotate):
+        async with self.lock:
+            if self.closing:
+                raise LinkError("PersonalBot is reloading. Open the command again.")
+            links = await self.config.links()
+            key = str(guild_id)
+            record = links.get(key)
+            if rotate and record is None:
+                raise LinkError("This guild has no link. Use /personalbot add first.")
+            if not rotate and record is not None:
+                raise LinkError("This guild already has a link. Use /personalbot rotate.")
+            if not token:
+                raise LinkError("Enter a custom bot token.")
+            cipher = self.cipher(create=not links)
+            expected = record["application_id"] if record else None
+            entry = await self.connect(guild_id, token, expected)
+            application_id = entry[0].application_id
+            try:
+                if any(
+                    other_key != key and other["application_id"] == application_id
+                    for other_key, other in links.items()
+                ):
+                    raise LinkError("This Discord application is already linked to another guild.")
+                links[key] = {
+                    "application_id": application_id,
+                    "token": cipher.encrypt(token.encode()).decode(),
+                }
+                await self.config.links.set(links)
+            except BaseException:
+                await self.stop(entry)
+                raise
+            previous = self.clients.get(guild_id)
+            if previous is not None:
+                previous[0].active = False
+            self.activate(guild_id, entry)
+            if previous is not None:
+                await self.stop(previous)
+
+    async def authorize(self, interaction):
+        if not self.closing and await self.bot.is_owner(interaction.user):
+            return True
+        await interaction.response.send_message(
+            "This command is available to Paimon's bot owner.", ephemeral=True
+        )
+        return False
+
+    async def target_guild(self, interaction, value):
+        if not await self.authorize(interaction):
+            return None
+        if value.isascii() and value.isdecimal() and len(value) <= 20:
+            guild_id = int(value)
+            if 0 < guild_id < 2**64:
+                return guild_id
+        await interaction.response.send_message(
+            "Enter a valid Discord server ID.", ephemeral=True
+        )
+        return None
+
+    @personalbot.command(name="add", description="Link a custom bot to a Discord server.")
+    async def add(self, interaction: discord.Interaction, guild_id: str):
+        target = await self.target_guild(interaction, guild_id)
+        if target is not None:
+            await interaction.response.send_modal(TokenForm(self, target, rotate=False))
+
+    @personalbot.command(name="rotate", description="Replace a linked custom bot's token.")
+    async def rotate(self, interaction: discord.Interaction, guild_id: str):
+        target = await self.target_guild(interaction, guild_id)
+        if target is not None:
+            await interaction.response.send_modal(TokenForm(self, target, rotate=True))
+
+    @personalbot.command(name="status", description="Check a server's custom bot connection.")
+    async def status(self, interaction: discord.Interaction, guild_id: str):
+        target = await self.target_guild(interaction, guild_id)
+        if target is not None:
+            await interaction.response.send_message(
+                await self.link_status(target), ephemeral=True
+            )
+
+    async def link_status(self, guild_id):
+        record = (await self.config.links()).get(str(guild_id))
+        if record is None:
+            return "No custom bot is configured for this server."
+        state = "Connected" if self.client_for_guild(guild_id) else "Unavailable"
+        return f"{state}. Guild `{guild_id}`, application `{record['application_id']}`."
+
+    @personalbot.command(name="remove", description="Remove a server's custom bot link.")
+    async def remove(self, interaction: discord.Interaction, guild_id: str):
+        target = await self.target_guild(interaction, guild_id)
+        if target is None:
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        async with self.lock:
+            links = await self.config.links()
+            if links.pop(str(target), None) is None:
+                message = "No custom bot is configured for this server."
+            else:
+                await self.config.links.set(links)
+                entry = self.clients.pop(target, None)
+                if entry is not None:
+                    await self.stop(entry)
+                message = f"Removed the custom bot link for guild `{target}`."
+        await interaction.followup.send(message, ephemeral=True)
 
     @commands.command(name="personalbotstatus")
     @commands.is_owner()
     @commands.guild_only()
     async def personalbot_status(self, ctx):
         """Check this server's custom bot connection."""
-        guild_id = ctx.guild.id
-        client = self.client_for_guild(guild_id)
-        if client:
-            status = f"Connected as application `{client.application_id}`."
-        elif guild_id in self.clients:
-            status = "Configured. The custom bot is currently unavailable."
-        else:
-            status = "No custom bot is configured for this server."
-        await ctx.send(status)
+        await ctx.send(await self.link_status(ctx.guild.id))
