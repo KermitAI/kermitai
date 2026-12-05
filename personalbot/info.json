@@ -1,0 +1,10 @@
+{
+    "author": [
+        "KermitAI"
+    ],
+    "name": "PersonalBot",
+    "short": "Connect custom Discord bot identities inside Paimon.",
+    "description": "Hosts guild-scoped custom Discord clients in the existing Red process.",
+    "min_bot_version": "3.5.0",
+    "end_user_data_statement": "This cog does not store Discord member data."
+}
