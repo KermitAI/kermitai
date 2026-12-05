@@ -168,6 +168,7 @@ class GlobalCommandsMixin:
         record = copy.deepcopy(record)
         record["platform"] = "twitch"
         record.pop("destination", None)  # Server-specific output channels cannot be global.
+        record.pop("response_mode", None)  # Local Twitch presentation settings stay local.
         def change(records):
             for candidate in [canonical, *record.get("aliases", [])]:
                 command_name(candidate)

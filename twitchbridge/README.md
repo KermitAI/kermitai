@@ -1891,3 +1891,45 @@ Mentions and link previews are disabled for Discord output. Existing response
 length/variables/permissions/cooldowns still apply. Failed delivery can consume a
 counter/cooldown as with existing Twitch sends. Global commands stay Twitch-only;
 importing a local definition into the global library discards its local destination.
+
+### Ad message timing offset
+
+Discord moderator+ can calibrate warning and completion messages per broadcaster:
+```
+.twitchads offset 15
+.twitchads offset
+.twitchads offset 0
+```
+The offset accepts 0-300 seconds. Positive values shift both types of messages
+later; zero restores unadjusted timing. A 15-second offset sends a 60-second warning
+at Twitch's reported next-ad time plus 15 minus 60 seconds, and estimates completion
+at actual break start plus duration plus 15. Remaining-time message variables use
+the adjusted deadline. The offset does not change ad duration, Twitch Ads Manager,
+snoozes, or when Twitch actually serves ads. Resetting ad configuration restores 0.
+
+With a positive offset, the existing ad-start EventSub subscription is also used
+for warning timing even if completion messages are disabled. If Twitch advances
+the next-ad schedule before a delayed final warning is due, Paimon retains the
+original target only when an actual matching ad-start event confirms the break
+began. An unconfirmed schedule change is not treated as an ad start, avoiding
+late warnings after a snooze. Duplicate receipts remain tied to the raw Twitch
+break timestamp. `twitchads status` shows both Twitch's next-ad time and the
+offset-adjusted estimated viewer start. Individual viewer timing can still vary;
+this is a manual calibration, not proof every viewer has returned.
+
+### Custom command Twitch response type
+
+Discord moderator+ can choose how a local custom command appears on Twitch:
+```
+.twitchcommand mode hello announcement
+.twitchcommand mode hello chat
+.twitchcommand mode hello
+```
+Existing commands default to `chat`. Aliases share the same setting. This applies
+only when the response destination is Twitch; Discord output remains a normal
+message. Lists and previews display the mode, and previews stay in Discord.
+Announcements use the linked server's `twitchset announcementcolor` setting and
+require Paimon's bot account to be a Twitch moderator with the announcements scope.
+Sending failures do not fall back to chat. Owner-only commands retain their
+bot-owner-only editing restriction. Global commands remain chat, and importing a
+local command into the global library discards this local mode setting.

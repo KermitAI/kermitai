@@ -17,7 +17,7 @@ from .community import CommunityMixin, ROLE_SCOPES, DEFAULT_SHOUTOUT
 from .scopes import BOT_SCOPES, BROADCASTER_SCOPES
 from .events import ChannelEventsMixin, EVENT_DEFAULTS
 from .stream_tools import StreamToolsMixin, FIRST_DEFAULTS, STREAK_DEFAULTS
-from .ads import AD_DEFAULTS
+from .ads import AD_DEFAULTS, warning_deadline
 from .channel_edit import ChannelEditMixin, CHANNEL_COMMANDS
 from .global_commands import GlobalCommandsMixin
 from .command_destinations import CommandDestinationsMixin, parse_destination, destination_label
@@ -703,7 +703,7 @@ class TwitchBridge(CommandDestinationsMixin, AutoShoutoutsMixin, GlobalTriggersM
             if cfg["broadcaster_auth"].get("client_id") != client_id:
                 raise BridgeError("Authorize the broadcaster for this application first.")
             if (automation_guard is not None and automation_guard.get("kind") == "ad"
-                    and (automation_guard["lead"] == 1 or automation_guard["ad_at"] - time.time() <= 1)):
+                    and (automation_guard["lead"] == 1 or warning_deadline(automation_guard) - time.time() <= 1)):
                 if not await self._reserve_final_ad_text(guild_id, cfg["broadcaster_id"], text):
                     raise BridgeError("Duplicate final ad warning suppressed.")
                 if not self._tool_guard_allowed(cfg, automation_guard):
@@ -945,7 +945,7 @@ class TwitchBridge(CommandDestinationsMixin, AutoShoutoutsMixin, GlobalTriggersM
         label = "global" if global_scope else "local"
         if global_scope and resolve_custom_command(cfg.get("custom_commands", {}), requested)[1] is not None:
             label += "; overridden here by a local command"
-        await ctx.send(f"Preview ({label}, {canonical}; destination={destination_label(record) if not global_scope else 'twitch'}): {text}",
+        await ctx.send(f"Preview ({label}, {canonical}; destination={destination_label(record) if not global_scope else 'twitch'}; mode={record.get('response_mode', 'chat') if not global_scope else 'chat'}): {text}",
                        allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
 
     @twitchcommand.command(name="preview")
@@ -972,6 +972,24 @@ class TwitchBridge(CommandDestinationsMixin, AutoShoutoutsMixin, GlobalTriggersM
             await ctx.send(str(exc))
             return
         await self._edit_command(ctx, name, "destination", dest)
+
+    @twitchcommand.command(name="mode")
+    async def command_mode(self, ctx, name: str, mode: str = None):
+        """Set/show the Twitch response type: chat or announcement."""
+        if mode is None:
+            records = await self.config.guild(ctx.guild).custom_commands()
+            canonical, record = resolve_custom_command(records, name.lower().lstrip("!"))
+            if record is None:
+                await ctx.send("Local custom command not found.")
+                return
+            await ctx.send(f"{canonical}: mode={record.get('response_mode', 'chat')}",
+                           allowed_mentions=discord.AllowedMentions.none())
+            return
+        mode = mode.lower()
+        if mode not in ("chat", "announcement"):
+            await ctx.send("Choose chat or announcement.")
+            return
+        await self._edit_command(ctx, name, "response_mode", mode)
 
     @twitchcommand.command(name="platform")
     async def command_platform(self, ctx, name: str, platform: str):
@@ -1036,7 +1054,7 @@ class TwitchBridge(CommandDestinationsMixin, AutoShoutoutsMixin, GlobalTriggersM
         lines = []
         for name, record in sorted(records.items()):
             aliases = ", ".join(record.get("aliases", [])) or "none"
-            lines.append(f"{name}: {record['platform']} | {record['permission']} | {record['cooldown']}s | aliases: {aliases} | destination: {destination_label(record)}")
+            lines.append(f"{name}: {record['platform']} | {record['permission']} | {record['cooldown']}s | aliases: {aliases} | destination: {destination_label(record)} | mode: {record.get('response_mode', 'chat')}")
         await self._send_command_lines(ctx, lines or ["No custom commands configured."])
 
     @twitchcommand.group(name="alias", invoke_without_command=True)

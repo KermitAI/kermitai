@@ -10,6 +10,7 @@ import discord
 from redbot.core import commands
 
 from .errors import BridgeError
+from .ads import ad_break_tracking
 from .permissions import staff_only
 from .variables import mask_extended
 from .policy import RecentMessages, reconnect_url
@@ -128,7 +129,7 @@ class ChannelEventsMixin:
         async with self.settings_lock:
             cfg = await self.config.guild_from_id(guild_id).all()
             if (not cfg["enabled"] or cfg["broadcaster_id"] != broadcaster_id
-                    or not (cfg.get("ad_settings", {}).get("end_enabled") or cfg.get("channel_events", {}).get("enabled") or
+                    or not (ad_break_tracking(cfg) or cfg.get("channel_events", {}).get("enabled") or
                             (cfg.get("autoso_settings", {}).get("enabled") and cfg.get("autoso_settings", {}).get("raiders", True)))):
                 raise BridgeError("Channel events are paused or the broadcaster changed.")
             # Broadcaster tokens also serve role sync, but these sockets are separate
@@ -147,7 +148,7 @@ class ChannelEventsMixin:
                     auto = cfg.get("autoso_settings", {})
                     save_raids = auto.get("enabled") and auto.get("raiders", True)
                     kinds = tuple(kind for kind in EVENTS if (settings.get("enabled") and settings.get("types", {}).get(kind, True)) or (kind == "raid" and save_raids))
-                    track_ads = bool(cfg.get("ad_settings", {}).get("end_enabled"))
+                    track_ads = ad_break_tracking(cfg)
                     if track_ads:
                         kinds += ("adbreak",)
                     guild = self.bot.get_guild(gid)

@@ -61,7 +61,11 @@ class CommandDestinationsMixin:
                     await source_channel.send(prepared["text"], allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
                     return
             if target == "twitch":
-                await self._send_twitch(guild_id, prepared["text"], expected_broadcaster=prepared["broadcaster_id"])
+                options = {}
+                if prepared["scope"] == "local" and record.get("response_mode", "chat") == "announcement":
+                    options["announcement"] = True
+                await self._send_twitch(guild_id, prepared["text"],
+                                        expected_broadcaster=prepared["broadcaster_id"], **options)
                 return
             if target != "discord":
                 raise BridgeError("The command destination is invalid.")

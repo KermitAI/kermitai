@@ -119,3 +119,51 @@ class CommandDestinationTests(unittest.IsolatedAsyncioTestCase):
         for value in ("discord=", "discord=-1", "discord=<#123", "discord=123>", "both"):
             with self.assertRaises(ValueError):
                 D["parse_destination"](value)
+
+    async def test_announcement_mode_alias_and_reset(self):
+        await self.cog.alias_add(self.ctx, "hello", "hi")
+        await self.cog.command_mode(self.ctx, "hi", "announcement")
+        prepared = await self.prepare(name="hi")
+        await self.cog._deliver_custom_command(1, prepared, "twitch")
+        self.cog._send_twitch.assert_awaited_once_with(1, prepared["text"], expected_broadcaster="123", announcement=True)
+        await self.cog.command_mode(self.ctx, "hello", "chat")
+        self.assertEqual(self.cfg["custom_commands"]["hello"]["response_mode"], "chat")
+
+    async def test_mode_validation_status_and_preview(self):
+        await self.cog.command_mode(self.ctx, "hello", "invalid")
+        self.assertNotIn("response_mode", self.cfg["custom_commands"]["hello"])
+        await self.cog.command_mode(self.ctx, "hello")
+        self.assertIn("mode=chat", self.ctx.send.call_args.args[0])
+        await self.cog.command_mode(self.ctx, "hello", "announcement")
+        await self.cog.command_preview(self.ctx, "hello")
+        self.assertIn("mode=announcement", self.ctx.send.call_args.args[0])
+        self.cog._send_twitch.assert_not_awaited()
+
+    async def test_announcement_mode_does_not_change_discord_output(self):
+        await self.cog.command_mode(self.ctx, "hello", "announcement")
+        await self.cog._deliver_custom_command(1, await self.prepare("discord"), "discord", source_channel=self.source)
+        self.source.send.assert_awaited_once()
+        await self.cog.command_destination(self.ctx, "hello", "discord=123")
+        await self.cog._deliver_custom_command(1, await self.prepare(), "twitch")
+        self.dest.send.assert_awaited_once()
+        self.cog._send_twitch.assert_not_awaited()
+
+    async def test_discord_invocation_can_send_twitch_announcement(self):
+        await self.cog.command_mode(self.ctx, "hello", "announcement")
+        await self.cog.command_destination(self.ctx, "hello", "twitch")
+        prepared = await self.prepare("discord")
+        await self.cog._deliver_custom_command(1, prepared, "discord", source_channel=self.source)
+        self.cog._send_twitch.assert_awaited_once_with(1, prepared["text"], expected_broadcaster="123", announcement=True)
+        self.source.send.assert_not_awaited()
+
+    async def test_mode_edit_keeps_owner_protection(self):
+        self.cfg["custom_commands"]["hello"]["permission"] = "owner"
+        self.ctx.author = types.SimpleNamespace(id=42)
+        self.cog.bot.is_owner = AsyncMock(return_value=False)
+        await self.cog.command_mode(self.ctx, "hello", "announcement")
+        self.assertNotIn("response_mode", self.cfg["custom_commands"]["hello"])
+
+    async def test_global_import_discards_local_response_mode(self):
+        await self.cog.command_mode(self.ctx, "hello", "announcement")
+        await self.cog.global_import(self.ctx, "hello")
+        self.assertNotIn("response_mode", self.global_data["commands"]["hello"])

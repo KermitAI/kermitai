@@ -8,7 +8,7 @@ from .errors import BridgeError
 
 API = "https://api.twitch.tv/helix/"
 AD_DEFAULTS = {"enabled": False, "leads": [300], "message": "Ads start in {ad_seconds} seconds for about {ad_duration} seconds.", "mode": "chat", "lead_messages": {}, "end_enabled": False,
-               "end_message": "The ad break has finished. Welcome back, everyone!", "end_mode": None}
+               "end_message": "The ad break has finished. Welcome back, everyone!", "end_mode": None, "offset": 0}
 
 
 def ad_time_text(seconds):
@@ -28,7 +28,45 @@ def ad_message(settings, lead):
     return settings.get("lead_messages", {}).get(str(lead), settings.get("message", AD_DEFAULTS["message"]))
 
 
+def ad_break_tracking(cfg):
+    settings = cfg.get("ad_settings", {})
+    return bool(settings.get("end_enabled") or (settings.get("enabled") and settings.get("offset", 0) > 0))
+
+
+def warning_deadline(payload):
+    return payload["ad_at"] + payload.get("ad_offset", 0)
+
+
 class AdsMixin:
+    def _warning_schedule(self, gid, cfg):
+        schedule = self.ad_cache.get(gid, {})
+        if schedule.get("broadcaster_id") != cfg["broadcaster_id"]:
+            return schedule
+        if not hasattr(self, "ad_warning_targets"):
+            self.ad_warning_targets = {}
+        previous = self.ad_warning_targets.get(gid)
+        offset = cfg.get("ad_settings", {}).get("offset", 0)
+        if previous and previous.get("broadcaster_id") == cfg["broadcaster_id"]:
+            raw = previous.get("next_ad_at", 0)
+            if offset > 0 and raw <= time.time() < raw + offset and schedule.get("next_ad_at") != raw:
+                state = self.ad_break_cache.get(gid, cfg.get("ad_break", {}))
+                if state.get("broadcaster_id") == cfg["broadcaster_id"] and abs(state.get("start", 0) - raw) <= 60:
+                    return {**previous, "fetched": schedule.get("fetched", 0)}
+                return {}  # Do not guess a late warning if a snooze could explain the change.
+        if schedule.get("next_ad_at", 0) > time.time():
+            self.ad_warning_targets[gid] = dict(schedule)
+        return schedule
+
+    def _ad_warning_matches(self, cfg, item, schedule):
+        if schedule.get("next_ad_at") == item["ad_at"]:
+            return True
+        offset = item.get("ad_offset", 0)
+        if not (offset > 0 and item["ad_at"] <= time.time() < warning_deadline(item)):
+            return False
+        state = self.ad_break_cache.get(item["guild_id"], cfg.get("ad_break", {}))
+        return (state.get("broadcaster_id") == item["broadcaster_id"]
+                and abs(state.get("start", 0) - item["ad_at"]) <= 60)
+
     async def _record_ad_break(self, gid, bid, event):
         try:
             started = datetime.fromisoformat(event["started_at"].replace("Z", "+00:00"))
@@ -37,7 +75,7 @@ class AdsMixin:
             start = started.timestamp()
             duration = int(event["duration_seconds"])
             end = start + duration
-            if duration <= 0 or duration > 3600 or start > time.time() + 60 or end < time.time() - 60:
+            if duration <= 0 or duration > 3600 or start > time.time() + 60:
                 return
         except (KeyError, TypeError, ValueError, OverflowError):
             return
@@ -45,7 +83,9 @@ class AdsMixin:
             group = self.config.guild_from_id(gid)
             cfg = await group.all()
             if (not cfg["enabled"] or cfg["broadcaster_id"] != bid
-                    or event.get("broadcaster_user_id") != bid or not cfg.get("ad_settings", {}).get("end_enabled")):
+                    or event.get("broadcaster_user_id") != bid or not ad_break_tracking(cfg)):
+                return
+            if end + cfg.get("ad_settings", {}).get("offset", 0) < time.time() - 60:
                 return
             previous = cfg.get("ad_break", {})
             if previous.get("broadcaster_id") == bid and previous.get("start", 0) >= start:
@@ -66,7 +106,7 @@ class AdsMixin:
         bid = cfg["broadcaster_id"]
         if (state.get("broadcaster_id") != bid or state.get("claimed")
                 or (state.get("stream_id") is not None and state["stream_id"] != stream["id"])
-                or not 0 <= time.time() - state.get("end", 0) <= 60):
+                or not 0 <= time.time() - (state.get("end", 0) + settings.get("offset", 0)) <= 60):
             return
         if state.get("stream_id") is None:
             try:
@@ -81,7 +121,8 @@ class AdsMixin:
             current = latest.get("ad_break", {})
             if (not latest["enabled"] or latest["broadcaster_id"] != bid
                     or not latest.get("ad_settings", {}).get("end_enabled")
-                    or current.get("start") != state["start"] or current.get("claimed")):
+                    or current.get("start") != state["start"] or current.get("claimed")
+                    or not 0 <= time.time() - (current.get("end", 0) + latest["ad_settings"].get("offset", 0)) <= 60):
                 return
             current["claimed"] = True
             await group.ad_break.set(current)
@@ -89,7 +130,8 @@ class AdsMixin:
         self._enqueue_tool(gid, bid, "ad_end", "adsend",
             latest["ad_settings"].get("end_message", AD_DEFAULTS["end_message"]),
             priority=0, session=stream["id"], revision=latest.get("automation_revision", 0),
-            break_start=current["start"], break_end=current["end"], break_duration=current["duration"])
+            break_start=current["start"], break_end=current["end"] + latest["ad_settings"].get("offset", 0),
+            break_duration=current["duration"], ad_offset=latest["ad_settings"].get("offset", 0))
 
     async def _ad_api(self, gid, method, path, scope, body=None, expected=None):
         async with self.settings_lock:

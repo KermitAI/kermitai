@@ -5,7 +5,7 @@ import time
 from datetime import datetime
 import discord
 
-from .ads import AdsMixin, AD_DEFAULTS, ad_values, ad_message
+from .ads import AdsMixin, AD_DEFAULTS, ad_values, ad_message, warning_deadline
 from .errors import BridgeError
 from .permissions import discord_access
 from .response_tools import ResponseToolsMixin, word_matches
@@ -91,14 +91,14 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
                     or not 0 <= time.time() - payload["break_end"] <= 60):
                 return False
         if kind == "ad":
-            remaining = payload["ad_at"] - time.time()
+            remaining = warning_deadline(payload) - time.time()
             if any(0 < lead < payload["lead"] and remaining <= lead and ad_message(cfg.get("ad_settings", {}), lead)
                    for lead in cfg.get("ad_settings", {}).get("leads", [300])):
                 return False  # A nearer configured warning supersedes this queued lead.
             schedule = self.ad_cache.get(payload["guild_id"], {})
             return (cfg.get("ad_settings", {}).get("enabled") and payload["guild_id"] not in self.ad_pending
                     and time.time() >= cfg.get("ad_warning_pause_until", 0)
-                    and schedule.get("next_ad_at") == payload["ad_at"] and time.time() < payload["ad_at"]
+                    and self._ad_warning_matches(cfg, payload, schedule) and time.time() < warning_deadline(payload)
                     and time.monotonic() - schedule.get("fetched", 0) < 45)
         if kind == "stream_timer":
             timer = cfg.get("timers", {}).get(payload["name"], {})
@@ -140,12 +140,12 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
                 extra = dict(item.get("extra", {}))
                 if item["kind"] == "ad":
                     schedule = await self._refresh_ads(gid, expected=item["broadcaster_id"])
-                    if schedule.get("next_ad_at") != item["ad_at"]:
+                    if not self._ad_warning_matches(cfg, item, schedule):
                         self.tool_dropped += 1
                         continue
                     if not await self._reserve_ad_notice(gid, item["ad_at"], item["lead"]):
                         continue
-                    extra.update(ad_values(item["ad_at"] - time.time(), self.ad_cache[gid].get("duration", 0)))
+                    extra.update(ad_values(warning_deadline(item) - time.time(), item.get("ad_duration", self.ad_cache[gid].get("duration", 0))))
                 if item["kind"] == "ad_end":
                     extra.update(ad_values(1, item["break_duration"]))
                     extra.update(ad_seconds=0, ad_minutes=0, ad_time="0s")
@@ -263,10 +263,11 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
                         session=session, revision=rev, timer_record=dict(timer))
                     self.timer_health.setdefault((gid, name), {}).update(status="Queued" if queued else "Queue full",
                         error="" if queued else "Automation queue was full.")
-            schedule = self.ad_cache.get(gid, {})
+            schedule = self._warning_schedule(gid, cfg)
             at = schedule.get("next_ad_at", 0)
             if cfg.get("ad_settings", {}).get("enabled") and stream and schedule.get("broadcaster_id") == bid and now - schedule.get("fetched", 0) < 45 and time.time() >= max(cfg.get("ad_warning_pause_until", 0), self.ad_pause_until.get(gid, 0)):
-                remaining = at - time.time()
+                offset = cfg["ad_settings"].get("offset", 0)
+                remaining = at + offset - time.time()
                 candidates = [lead for lead in cfg["ad_settings"].get("leads", [300])
                               if 0 < remaining <= lead and ad_message(cfg["ad_settings"], lead)
                               and (gid, bid, at, lead) not in self.ad_claimed]
@@ -275,7 +276,7 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
                     lead = min(candidates)
                     self.ad_claimed.update((gid, bid, at, value) for value in candidates)
                     self._enqueue_tool(gid, bid, "ad", "ads", ad_message(cfg["ad_settings"], lead),
-                        priority=0, session=stream["id"], revision=rev, ad_at=at, lead=lead)
+                        priority=0, session=stream["id"], revision=rev, ad_at=at, lead=lead, ad_offset=offset, ad_duration=schedule.get("duration", 0))
         if len(self.stream_timer_claimed) > 10000:
             active = {(gid, info.get("broadcaster_id"), info["stream"]["id"])
                       for gid, info in self.stream_cache.items() if info.get("stream")}

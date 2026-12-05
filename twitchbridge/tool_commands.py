@@ -333,7 +333,22 @@ class ToolCommandsMixin:
     @twitchads.command(name="enabled")
     async def ads_enabled(self, ctx, enabled: bool):
         await self._edit_tools(ctx.guild, "ad_settings", lambda data: data.update(enabled=enabled))
+        self.events_wakeup.set()
         await ctx.send("Ad warnings enabled." if enabled else "Ad warnings disabled.")
+
+    @twitchads.command(name="offset")
+    async def ads_offset(self, ctx, seconds: int = None):
+        """Delay warning and completion messages, without changing Twitch's ad schedule."""
+        if seconds is None:
+            settings = await self.config.guild(ctx.guild).ad_settings()
+            await ctx.send(f"Ad message offset: +{settings.get('offset', 0)} seconds.")
+            return
+        if not 0 <= seconds <= 300:
+            await ctx.send("Choose 0-300 seconds. Positive values send ad messages later; 0 removes the offset.")
+            return
+        await self._edit_tools(ctx.guild, "ad_settings", lambda settings: settings.update(offset=seconds))
+        self.events_wakeup.set()
+        await ctx.send(f"Ad warnings and completion messages now use a +{seconds}s offset for this broadcaster. Twitch's schedule was kept.")
 
     @twitchads.command(name="leads")
     async def ads_leads(self, ctx, *, seconds: str):
@@ -493,7 +508,10 @@ class ToolCommandsMixin:
         try:
             schedule = await self._refresh_ads(ctx.guild.id)
             at = schedule.get("next_ad_at", 0)
-            await ctx.send(f"Next ad: <t:{at}:R>. Snoozes: {schedule.get('snooze_count', 0)}." if at else "Twitch reports no scheduled ad.")
+            settings = await self.config.guild(ctx.guild).ad_settings()
+            offset = settings.get("offset", 0)
+            text = f"Next Twitch ad: <t:{at}:R>. Estimated viewer start: <t:{at + offset}:R>. Snoozes: {schedule.get('snooze_count', 0)}." if at else "Twitch reports no scheduled ad."
+            await ctx.send(text + f" Message offset: +{offset}s.")
         except BridgeError as exc:
             await ctx.send(str(exc))
 
