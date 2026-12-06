@@ -145,13 +145,22 @@ class PersonalBot(commands.Cog):
             gateway = asyncio.create_task(client.connect())
             ready = asyncio.create_task(client.wait_until_ready())
             finished, _ = await asyncio.wait(
-                (gateway, ready), timeout=20, return_when=asyncio.FIRST_COMPLETED
+                (gateway, ready), timeout=75, return_when=asyncio.FIRST_COMPLETED
             )
             if gateway in finished:
                 await gateway
                 raise LinkError("The custom bot disconnected during setup.")
             if ready not in finished:
-                raise LinkError("The custom bot did not become ready in time.")
+                if client.ws is None:
+                    raise LinkError(
+                        "Token accepted, but Paimon could not open the custom bot's "
+                        "Discord Gateway connection within 75 seconds. Check the "
+                        "discord.client connection logs on the VPS."
+                    )
+                raise LinkError(
+                    "The Discord Gateway opened, but the custom bot did not "
+                    "become ready within 75 seconds."
+                )
             await ready
             guild = client.get_guild(guild_id)
             if guild is None or guild.unavailable:
@@ -163,6 +172,13 @@ class PersonalBot(commands.Cog):
             raise LinkError("Discord rejected the custom bot token.") from None
         except discord.PrivilegedIntentsRequired:
             raise LinkError("Enable Message Content Intent on the custom Discord application.") from None
+        except discord.ConnectionClosed as exc:
+            raise LinkError(f"Discord closed the custom bot connection (code {exc.code}).") from None
+        except discord.Forbidden:
+            raise LinkError(
+                "Discord denied command registration. Reauthorize the custom bot "
+                "in the selected server with the applications.commands scope."
+            ) from None
         except asyncio.TimeoutError:
             raise LinkError("Discord took too long to respond. Try again.") from None
         finally:
