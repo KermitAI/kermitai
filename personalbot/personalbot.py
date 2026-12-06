@@ -13,8 +13,31 @@ log = logging.getLogger("red.kermitai.personalbot")
 
 # Review each command's Discord calls before enabling it on a custom client.
 BRIDGED_PREFIX_COMMANDS = {
+    "birthday setup": "Birthday",
+    "birthday schedule": "Birthday",
     "birthday settings": "Birthday",
+    "birthday test": "Birthday",
+    "birthday forget": "Birthday",
+    "birthday disable": "Birthday",
+    "marry": "Marriage",
+    "marry propose": "Marriage",
+    "marry proposals": "Marriage",
+    "marry accept": "Marriage",
+    "marry decline": "Marriage",
+    "marry cancel": "Marriage",
+    "marry profile": "Marriage",
+    "marry style": "Marriage",
+    "marry edit": "Marriage",
+    "marry keepsake": "Marriage",
+    "marry visibility": "Marriage",
+    "marry divorce": "Marriage",
+    "gift": "Marriage",
     "gift shop": "Marriage",
+    "gift buy": "Marriage",
+    "gift send": "Marriage",
+    "gift inventory": "Marriage",
+    "gift settings": "Marriage",
+    "marriageset channel": "Marriage",
 }
 
 
@@ -235,21 +258,19 @@ class PersonalBot(commands.Cog):
         return None
 
     def is_bridged_prefix(self, ctx):
-        if ctx.prefix is None:
+        if ctx.prefix is None or ctx.command is None:
             return False
-        invocation = ctx.message.content[len(ctx.prefix):]
-        command_name = " ".join(invocation.split())
-        cog_name = BRIDGED_PREFIX_COMMANDS.get(command_name)
-        if cog_name is None:
-            return False
-        cog = self.bot.get_cog(cog_name)
-        command = self.bot.get_command(command_name)
-        return (
-            cog is not None
-            and command is not None
-            and command.cog is cog
-            and ctx.command is command.parent
-        )
+        command = ctx.command
+        words = ctx.message.content[len(ctx.prefix):].split()
+        for word in words[1:]:
+            if not isinstance(command, commands.Group):
+                break
+            command = command.all_commands.get(word)
+            if command is None:
+                return False
+        cog_name = BRIDGED_PREFIX_COMMANDS.get(command.qualified_name)
+        cog = self.bot.get_cog(cog_name) if cog_name else None
+        return cog is not None and command.cog is cog
 
     def allow_primary_prefix(self, ctx):
         if (
@@ -263,15 +284,12 @@ class PersonalBot(commands.Cog):
 
     async def dispatch_prefix(self, message, invocation=None):
         if invocation is not None:
-            command_name = " ".join(invocation.split())
-            if command_name not in BRIDGED_PREFIX_COMMANDS:
-                return
             prefixes = await self.bot.get_valid_prefixes(message.guild)
             if not prefixes:
                 return
-            # Keep the message's Discord state so replies come from the custom bot.
+            # Keep the Discord message state and the original argument text.
             message = copy(message)
-            message.content = prefixes[0] + command_name
+            message.content = prefixes[0] + invocation.lstrip()
         ctx = await self.bot.get_context(message)
         if not self.is_bridged_prefix(ctx):
             return
