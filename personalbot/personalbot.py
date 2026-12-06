@@ -11,6 +11,12 @@ from redbot.core.data_manager import cog_data_path
 
 log = logging.getLogger("red.kermitai.personalbot")
 
+# Review each command's Discord calls before enabling it on a custom client.
+BRIDGED_PREFIX_COMMANDS = {
+    "birthday settings": "Birthday",
+    "gift shop": "Marriage",
+}
+
 
 class PersonalClient(discord.Client):
     def __init__(self, guild_id, dispatch_prefix):
@@ -232,14 +238,16 @@ class PersonalBot(commands.Cog):
         if ctx.prefix is None:
             return False
         invocation = ctx.message.content[len(ctx.prefix):]
-        if " ".join(invocation.split()) != "birthday settings":
+        command_name = " ".join(invocation.split())
+        cog_name = BRIDGED_PREFIX_COMMANDS.get(command_name)
+        if cog_name is None:
             return False
-        birthday = self.bot.get_cog("Birthday")
-        command = self.bot.get_command("birthday settings")
+        cog = self.bot.get_cog(cog_name)
+        command = self.bot.get_command(command_name)
         return (
-            birthday is not None
+            cog is not None
             and command is not None
-            and command.cog is birthday
+            and command.cog is cog
             and ctx.command is command.parent
         )
 
@@ -255,14 +263,15 @@ class PersonalBot(commands.Cog):
 
     async def dispatch_prefix(self, message, invocation=None):
         if invocation is not None:
-            if " ".join(invocation.split()) != "birthday settings":
+            command_name = " ".join(invocation.split())
+            if command_name not in BRIDGED_PREFIX_COMMANDS:
                 return
             prefixes = await self.bot.get_valid_prefixes(message.guild)
             if not prefixes:
                 return
             # Keep the message's Discord state so replies come from the custom bot.
             message = copy(message)
-            message.content = prefixes[0] + "birthday settings"
+            message.content = prefixes[0] + command_name
         ctx = await self.bot.get_context(message)
         if not self.is_bridged_prefix(ctx):
             return
