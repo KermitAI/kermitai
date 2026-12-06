@@ -59,6 +59,8 @@ class PersonalClient(discord.Client):
         mention, separator, invocation = message.content.partition(" ")
         if separator and mention in (self.user.mention, f"<@!{self.user.id}>"):
             await self.dispatch_prefix(message, invocation)
+            return
+        await self.dispatch_prefix(message)
 
 
 class LinkError(Exception):
@@ -107,10 +109,12 @@ class PersonalBot(commands.Cog):
         self.closing = False
 
     async def cog_load(self):
+        self.bot.add_check(self.allow_primary_prefix, call_once=True)
         self.startup = asyncio.create_task(self.restore_links())
 
     async def cog_unload(self):
         self.closing = True
+        self.bot.remove_check(self.allow_primary_prefix, call_once=True)
         self.startup.cancel()
         await asyncio.gather(self.startup, return_exceptions=True)
         async with self.lock:
@@ -224,24 +228,48 @@ class PersonalBot(commands.Cog):
                 return client
         return None
 
-    async def dispatch_prefix(self, message, invocation):
-        # Only bridge commands whose Discord operations have been reviewed.
-        command_name = " ".join(invocation.split())
-        if command_name != "birthday settings":
-            return
+    def is_bridged_prefix(self, ctx):
+        if ctx.prefix is None:
+            return False
+        invocation = ctx.message.content[len(ctx.prefix):]
+        if " ".join(invocation.split()) != "birthday settings":
+            return False
         birthday = self.bot.get_cog("Birthday")
-        command = self.bot.get_command(command_name)
-        if birthday is None or command is None or command.cog is not birthday:
+        command = self.bot.get_command("birthday settings")
+        return (
+            birthday is not None
+            and command is not None
+            and command.cog is birthday
+            and ctx.command is command.parent
+        )
+
+    def allow_primary_prefix(self, ctx):
+        if (
+            ctx.guild is None
+            or getattr(ctx, "personalbot_routed", False)
+            or not self.is_bridged_prefix(ctx)
+            or ctx.prefix.startswith("<@")
+        ):
+            return True
+        return self.client_for_guild(ctx.guild.id) is None
+
+    async def dispatch_prefix(self, message, invocation=None):
+        if invocation is not None:
+            if " ".join(invocation.split()) != "birthday settings":
+                return
+            prefixes = await self.bot.get_valid_prefixes(message.guild)
+            if not prefixes:
+                return
+            # Keep the message's Discord state so replies come from the custom bot.
+            message = copy(message)
+            message.content = prefixes[0] + "birthday settings"
+        ctx = await self.bot.get_context(message)
+        if not self.is_bridged_prefix(ctx):
             return
-        prefixes = await self.bot.get_valid_prefixes(message.guild)
-        if not prefixes:
+        if invocation is None and ctx.prefix.startswith("<@"):
             return
-        # Preserve Discord's message state so replies use the custom bot client.
-        routed_message = copy(message)
-        routed_message.content = prefixes[0] + command_name
-        ctx = await self.bot.get_context(routed_message)
-        if ctx.command is command.parent:
-            await self.bot.invoke(ctx)
+        ctx.personalbot_routed = True
+        await self.bot.invoke(ctx)
 
     async def guild_for_delivery(self, guild):
         """Resolve the Discord identity that should send messages for this guild."""
