@@ -38,6 +38,12 @@ BRIDGED_PREFIX_COMMANDS = {
     "gift inventory": "Marriage",
     "gift settings": "Marriage",
     "marriageset channel": "Marriage",
+    "crate inventory": "Crates",
+    "crateset show": "Crates",
+    "quoteset listroles": "Quotes",
+    "quoteset settings": "Quotes",
+    "twitchset status": "TwitchBridge",
+    "twitchcommand list": "TwitchBridge",
 }
 
 
