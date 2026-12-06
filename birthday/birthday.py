@@ -118,9 +118,10 @@ class Birthday(commands.Cog):
         if channel.guild.id != ctx.guild.id:
             await ctx.send("Choose a channel in this server.")
             return
-        permissions = channel.permissions_for(ctx.guild.me)
-        if not permissions.view_channel or not permissions.send_messages:
-            await ctx.send("I need View Channel and Send Messages in that channel.")
+        try:
+            await self.announcement_channel(ctx.guild, channel.id)
+        except ValueError as error:
+            await ctx.send(str(error))
             return
         # Reserve space for a mention even if the template does not contain one.
         if (not message.strip() or len(message) > 1800
@@ -186,6 +187,48 @@ class Birthday(commands.Cog):
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
+    @birthday.command(name="test")
+    @commands.admin_or_permissions(manage_guild=True)
+    async def birthday_test(self, ctx):
+        """Preview a birthday announcement using this server's delivery bot."""
+        settings = await self.config.guild(ctx.guild).all()
+        if not settings["channel_id"]:
+            await ctx.send("Run birthday setup first.")
+            return
+        try:
+            channel = await self.announcement_channel(ctx.guild, settings["channel_id"])
+            await self.send_announcement(channel, settings["message"], ctx.author, preview=True)
+        except ValueError as error:
+            await ctx.send(str(error))
+        except discord.HTTPException:
+            await ctx.send("The birthday preview could not be sent to the announcement channel.")
+        else:
+            await ctx.send(f"Birthday preview sent to {channel.mention}.")
+
+    async def announcement_channel(self, guild, channel_id):
+        personalbot = self.bot.get_cog("PersonalBot")
+        resolve_guild = getattr(personalbot, "guild_for_delivery", None)
+        delivery_guild = await resolve_guild(guild) if resolve_guild else guild
+        if delivery_guild is None:
+            raise ValueError("The linked custom bot is currently unavailable.")
+        channel = delivery_guild.get_channel(channel_id)
+        if not isinstance(channel, discord.TextChannel) or delivery_guild.me is None:
+            raise ValueError("The delivery bot could not access the announcement channel.")
+        permissions = channel.permissions_for(delivery_guild.me)
+        if not permissions.view_channel or not permissions.send_messages:
+            raise ValueError("The delivery bot needs View Channel and Send Messages there.")
+        return channel
+
+    @staticmethod
+    async def send_announcement(channel, template, member, *, preview=False):
+        await channel.send(
+            render_message(template, member),
+            allowed_mentions=discord.AllowedMentions(
+                everyone=False, roles=False, users=False if preview else [member],
+                replied_user=False,
+            ),
+        )
+
     @birthday.command(name="forget")
     async def birthday_forget(self, ctx):
         """Delete your saved birthday in this server."""
@@ -223,11 +266,9 @@ class Birthday(commands.Cog):
         now = datetime.now(ZoneInfo(settings["timezone"]))
         if now.hour < settings["hour"]:
             return
-        channel = guild.get_channel(settings["channel_id"])
-        if not isinstance(channel, discord.TextChannel):
-            return
-        permissions = channel.permissions_for(guild.me)
-        if not permissions.view_channel or not permissions.send_messages:
+        try:
+            channel = await self.announcement_channel(guild, settings["channel_id"])
+        except ValueError:
             return
         for user_id, data in (await self.config.all_members(guild)).items():
             birthday = data["birthday"]
@@ -237,12 +278,7 @@ class Birthday(commands.Cog):
                 member = guild.get_member(user_id) or await guild.fetch_member(user_id)
                 if member.bot:
                     continue
-                await channel.send(
-                    render_message(settings["message"], member),
-                    allowed_mentions=discord.AllowedMentions(
-                        everyone=False, roles=False, users=[member], replied_user=False,
-                    ),
-                )
+                await self.send_announcement(channel, settings["message"], member)
             except discord.NotFound:
                 continue
             except discord.HTTPException:
