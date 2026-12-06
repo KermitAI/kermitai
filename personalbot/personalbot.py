@@ -217,6 +217,13 @@ class PersonalBot(commands.Cog):
                 return client
         return None
 
+    async def guild_for_delivery(self, guild):
+        """Resolve the Discord identity that should send messages for this guild."""
+        if str(guild.id) not in await self.config.links():
+            return guild
+        client = self.client_for_guild(guild.id)
+        return client.get_guild(guild.id) if client is not None else None
+
     async def save_link(self, guild_id, token, rotate):
         async with self.lock:
             if self.closing:
