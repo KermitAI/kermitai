@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from copy import copy
 
 import discord
 from discord import app_commands
@@ -12,13 +13,14 @@ log = logging.getLogger("red.kermitai.personalbot")
 
 
 class PersonalClient(discord.Client):
-    def __init__(self, guild_id):
+    def __init__(self, guild_id, dispatch_prefix):
         intents = discord.Intents.none()
         intents.guilds = True
         intents.guild_messages = True
         intents.message_content = True
         super().__init__(intents=intents)
         self.guild_id = guild_id
+        self.dispatch_prefix = dispatch_prefix
         self.active = False
         self.tree = app_commands.CommandTree(self)
         self.tree.add_command(
@@ -45,13 +47,18 @@ class PersonalClient(discord.Client):
 
     async def on_message(self, message):
         if (
-            self.active
-            and message.guild is not None
-            and message.guild.id == self.guild_id
-            and not message.author.bot
-            and message.content.strip() == "!personalbot-ping"
+            not self.active
+            or message.guild is None
+            or message.guild.id != self.guild_id
+            or message.author.bot
         ):
+            return
+        if message.content.strip() == "!personalbot-ping":
             await message.reply("Connected to Paimon.", mention_author=False)
+            return
+        mention, separator, invocation = message.content.partition(" ")
+        if separator and mention in (self.user.mention, f"<@!{self.user.id}>"):
+            await self.dispatch_prefix(message, invocation)
 
 
 class LinkError(Exception):
@@ -133,7 +140,7 @@ class PersonalBot(commands.Cog):
                     self.activate(int(guild_id), entry)
 
     async def connect(self, guild_id, token, expected_application=None):
-        client = PersonalClient(guild_id)
+        client = PersonalClient(guild_id, self.dispatch_prefix)
         gateway = ready = None
         connected = False
         try:
@@ -216,6 +223,25 @@ class PersonalBot(commands.Cog):
             if client.active and not gateway.done() and client.is_ready() and guild and not guild.unavailable:
                 return client
         return None
+
+    async def dispatch_prefix(self, message, invocation):
+        # Only bridge commands whose Discord operations have been reviewed.
+        command_name = " ".join(invocation.split())
+        if command_name != "birthday settings":
+            return
+        birthday = self.bot.get_cog("Birthday")
+        command = self.bot.get_command(command_name)
+        if birthday is None or command is None or command.cog is not birthday:
+            return
+        prefixes = await self.bot.get_valid_prefixes(message.guild)
+        if not prefixes:
+            return
+        # Preserve Discord's message state so replies use the custom bot client.
+        routed_message = copy(message)
+        routed_message.content = prefixes[0] + command_name
+        ctx = await self.bot.get_context(routed_message)
+        if ctx.command is command.parent:
+            await self.bot.invoke(ctx)
 
     async def guild_for_delivery(self, guild):
         """Resolve the Discord identity that should send messages for this guild."""
