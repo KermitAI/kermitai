@@ -338,6 +338,8 @@ class Crates(commands.Cog):
                     if target is None or target.qualified_name != "crate resetcooldown":
                         outcomes.append("Skipped: only crate resetcooldown may be used from Crates itself.")
                         continue
+                # Synthetic reward invocations are dispatched here, not by a message listener.
+                command_ctx.personalbot_routed = True
                 await self.bot.invoke(command_ctx)
                 outcomes.append("Failed: command reported an error." if command_ctx.command_failed else "Command completed.")
             except Exception:
@@ -711,7 +713,8 @@ class Crates(commands.Cog):
             members = await self.config.all_members(ctx.guild)
             state = await self.config.guild(ctx.guild).collections()
             members.update({int(uid): data for uid, data in state["discord"].items()})
-        current = {member.id: member for member in ctx.guild.members}
+        member_guild = self.bot.get_guild(ctx.guild.id) or ctx.guild
+        current = {member.id: member for member in member_guild.members}
         rows = []
         title = "\U0001f3c6 Crates leaderboard"
         if crate_name is not None:
