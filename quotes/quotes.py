@@ -193,7 +193,7 @@ class Quotes(commands.Cog):
         # Get the channel to send the quote to
         channel_id = config_data["quotes_channel"]
         if channel_id:
-            channel = self.bot.get_channel(channel_id)
+            channel = ctx.guild.get_channel_or_thread(channel_id)
             if not channel:
                 await ctx.send("The configured quotes channel no longer exists. Please set a new one with `[p]quoteset channel`.")
                 return
@@ -206,11 +206,17 @@ class Quotes(commands.Cog):
             color=discord.Color.orange()
         )
         
-        quote_message = await channel.send(embed=embed)
+        try:
+            quote_message = await channel.send(embed=embed)
+        except discord.Forbidden:
+            await ctx.send(
+                "I need View Channel, Send Messages, and Embed Links in the quotes channel."
+            )
+            return
         
         # Add the star reaction
         try:
-            await quote_message.add_reaction(":star:")
+            await quote_message.add_reaction("⭐")
         except discord.HTTPException:
             pass  # If adding the reaction fails, we'll just continue without it
         
