@@ -32,7 +32,7 @@ class ListenerTests(IsolatedAsyncioTestCase):
                          guild_permissions=NS(administrator=False), kick=AsyncMock())
         self.guild.fetch_member.return_value = self.member
         self.bot = NS(user=self.me, cog_disabled_in_guild=AsyncMock(return_value=False))
-        self.cog = NS(bot=self.bot, config=NS(guild=lambda g: NS(all=AsyncMock(return_value=self.settings))),
+        self.cog = NS(_send_removal_dm=AsyncMock(), bot=self.bot, config=NS(guild=lambda g: NS(all=AsyncMock(return_value=self.settings))),
                       _instant_lock=lambda g: asyncio.Lock())
         self.message = NS(guild=self.guild, channel=NS(id=10), webhook_id=None, author=NS(id=2))
 
@@ -42,11 +42,13 @@ class ListenerTests(IsolatedAsyncioTestCase):
     async def test_kicks_immediately(self):
         await self.run_listener()
         self.member.kick.assert_awaited_once()
+        self.cog._send_removal_dm.assert_awaited_once_with(self.member, self.settings)
 
     async def test_refreshed_role_exempts(self):
         self.member.roles = [NS(id=99)]
         await self.run_listener()
         self.member.kick.assert_not_awaited()
+        self.cog._send_removal_dm.assert_not_awaited()
 
     async def test_wrong_or_disabled_channel(self):
         for channel in (11, None):
@@ -61,6 +63,7 @@ class ListenerTests(IsolatedAsyncioTestCase):
         self.bot.cog_disabled_in_guild.return_value = True
         await self.run_listener()
         self.member.kick.assert_not_awaited()
+        self.cog._send_removal_dm.assert_not_awaited()
 
     async def test_webhook_or_dm(self):
         self.message.webhook_id = 7
@@ -74,3 +77,43 @@ class ListenerTests(IsolatedAsyncioTestCase):
         self.guild.fetch_member.side_effect = NotFound()
         await self.run_listener()
         self.member.kick.assert_not_awaited()
+        self.cog._send_removal_dm.assert_not_awaited()
+
+
+class RemovalDMTests(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        dm_node = next(n for n in next(n for n in source.body if isinstance(n, ast.ClassDef)).body
+                       if isinstance(n, ast.AsyncFunctionDef) and n.name == "_send_removal_dm")
+        self.environment = dict(namespace)
+        self.environment["discord"] = NS(HTTPException=HTTPException,
+                                          AllowedMentions=NS(none=lambda: None))
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[dm_node], type_ignores=[])),
+                     "removal_dm", "exec"), self.environment)
+        self.member = NS(id=2, guild=NS(id=1), send=AsyncMock())
+
+    async def test_disabled_and_unconfigured(self):
+        for settings in ({}, {"dm_enabled": False, "dm_message": "Hello"},
+                         {"dm_enabled": True, "dm_message": ""}):
+            await self.environment["_send_removal_dm"](None, self.member, settings)
+        self.member.send.assert_not_awaited()
+
+    async def test_custom_message(self):
+        await self.environment["_send_removal_dm"](
+            None, self.member, {"dm_enabled": True, "dm_message": "Please finish verification."})
+        self.member.send.assert_awaited_once_with("Please finish verification.", allowed_mentions=None)
+
+    async def test_blocked_dm_is_handled(self):
+        self.member.send.side_effect = HTTPException()
+        await self.environment["_send_removal_dm"](
+            None, self.member, {"dm_enabled": True, "dm_message": "Hello"})
+        self.member.send.assert_awaited_once()
+
+    async def test_both_kick_paths_notify_after_kick(self):
+        cog = next(n for n in source.body if isinstance(n, ast.ClassDef))
+        for name in ("on_message", "_check_guild"):
+            method = next(n for n in cog.body if isinstance(n, ast.AsyncFunctionDef) and n.name == name)
+            calls = [n for n in ast.walk(method) if isinstance(n, ast.Await)
+                     and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Attribute)]
+            kick = next(n for n in calls if n.value.func.attr == "kick")
+            dm = next(n for n in calls if n.value.func.attr == "_send_removal_dm")
+            self.assertGreater(dm.lineno, kick.lineno)

@@ -67,7 +67,7 @@ Changing the list disables enforcement; run `verifykickset enable` afterward.
 Kicks include an audit-log reason. Optional channel notices name the member and
 ID, required role, and waiting period without pinging anyone. Notices are sent
 only after successful kicks; failed kicks or notices are logged to Red's logs.
-Failed notices are not retried. Members are not sent DMs.
+Failed notices are not retried. Removal DMs are optional and disabled by default.
 
 `preview` counts currently eligible members without kicking them; it does not pause
 the automatic checker. No member-specific data is stored.
@@ -105,3 +105,23 @@ Roles are refreshed before kicking. Enforcement happens when Discord delivers th
 message, subject to network latency and rate limits. Messages are not deleted.
 Successful kicks include an audit-log reason and, if configured with
 `verifykickset channel`, a notification. Failed kicks and notices are logged.
+
+
+## Optional removal DMs
+
+Paimon can send a custom DM after a successful verification kick (both timed and
+instant channel kicks). DMs start disabled. Set your message, then enable them:
+
+```text
+[p]verifykickset dm message You were removed because you did not finish verification. Please rejoin and complete verification to stay in the server.
+[p]verifykickset dm toggle true
+```
+
+Use `[p]verifykickset dm toggle false` to stop DMs while keeping the saved message.
+Use `[p]verifykickset dm` to view the toggle and saved message. Messages are sent
+exactly as configured, with no placeholders, and can contain up to 1800 characters.
+This setting is separate for each server and does not reset verification deadlines.
+
+DMs are attempted only after a kick succeeds. Discord may block delivery, especially
+when the bot and user no longer share a server. Failed DMs are logged and do not
+prevent kicks or channel notifications. No DM is sent for failed kicks or previews.

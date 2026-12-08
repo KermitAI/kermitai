@@ -19,7 +19,8 @@ class VerifyKick(commands.Cog):
         self.config = Config.get_conf(self, identifier=827419620501, force_registration=True)
         self.config.register_guild(enabled=False, role_id=None, role_ids=None, days=7, time_seconds=None,
                                    channel_id=None, enabled_at=None,
-                                   instant_channel_id=None, instant_role_ids=[])
+                                   instant_channel_id=None, instant_role_ids=[],
+                                   dm_enabled=False, dm_message="")
         self._locks = {}
         self._instant_locks = {}
         self.check_members.start()
@@ -35,6 +36,16 @@ class VerifyKick(commands.Cog):
 
     def _instant_lock(self, guild):
         return self._instant_locks.setdefault(guild.id, asyncio.Lock())
+
+    async def _send_removal_dm(self, member, settings):
+        """Notify only after a successful kick; DM failures never stop moderation."""
+        if not settings.get("dm_enabled") or not settings.get("dm_message"):
+            return
+        try:
+            await member.send(settings["dm_message"], allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            log.warning("Removal DM could not be delivered in guild %s to member %s",
+                        member.guild.id, member.id)
 
     @commands.Cog.listener()
     async def on_message(self, message):
@@ -64,6 +75,7 @@ class VerifyKick(commands.Cog):
                 log.warning("Instant kick failed in guild %s for member %s",
                             guild.id, message.author.id, exc_info=True)
                 return
+            await self._send_removal_dm(member, settings)
             channel = guild.get_channel(settings["channel_id"]) if settings["channel_id"] else None
             if channel is not None:
                 try:
@@ -121,6 +133,7 @@ class VerifyKick(commands.Cog):
                 log.warning("Could not kick member %s in guild %s", cached.id, guild.id,
                             exc_info=True)
                 continue
+            await self._send_removal_dm(member, settings)
             channel = guild.get_channel(settings["channel_id"]) if settings["channel_id"] else None
             if channel is not None:
                 try:
@@ -140,6 +153,34 @@ class VerifyKick(commands.Cog):
     async def verifykickset(self, ctx):
         """Configure automatic kicks for members missing a required role."""
         await ctx.send_help()
+
+    @verifykickset.group(name="dm", invoke_without_command=True)
+    async def dm(self, ctx):
+        """Configure optional removal DMs for timed and instant kicks."""
+        settings = await self.config.guild(ctx.guild).all()
+        await ctx.send(
+            f"Removal DMs: {'On' if settings['dm_enabled'] else 'Off'}\n"
+            f"Message: {settings['dm_message'] or 'Not set'}",
+            allowed_mentions=discord.AllowedMentions.none())
+
+    @dm.command(name="message")
+    async def dm_message(self, ctx, *, message: str):
+        """Set the exact custom message sent after removal (up to 1800 characters)."""
+        message = message.strip()
+        if not message or len(message) > 1800:
+            await ctx.send("Set a message between 1 and 1800 characters.")
+            return
+        await self.config.guild(ctx.guild).dm_message.set(message)
+        await ctx.send("Removal DM message saved. Use verifykickset dm toggle true to enable DMs.")
+
+    @dm.command(name="toggle")
+    async def dm_toggle(self, ctx, enabled: bool):
+        """Turn removal DMs on or off using true or false."""
+        if enabled and not await self.config.guild(ctx.guild).dm_message():
+            await ctx.send("Set a custom message first with verifykickset dm message.")
+            return
+        await self.config.guild(ctx.guild).dm_enabled.set(enabled)
+        await ctx.send("Removal DMs enabled." if enabled else "Removal DMs disabled.")
 
     @verifykickset.group(name="instant", invoke_without_command=True)
     async def instant(self, ctx):
@@ -280,6 +321,7 @@ class VerifyKick(commands.Cog):
             f"{', '.join(role_labels) if role_labels else 'Not set'}\n"
             f"Waiting period: {format_duration(waiting_seconds(settings))}\n"
             f"Notifications: {channel.mention if channel else 'Off or channel deleted'}\n"
+            f"Removal DMs: {'On' if settings['dm_enabled'] else 'Off'}\n"
             "Checks: every 30 seconds\n"
             f"Instant channel: {settings['instant_channel_id'] or 'Off'}\n"
             f"Instant exempt roles (any one): {', '.join(str(rid) for rid in settings['instant_role_ids']) or 'Not set'}",
