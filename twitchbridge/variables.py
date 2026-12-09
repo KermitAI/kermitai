@@ -16,10 +16,11 @@ import aiohttp
 from .errors import BridgeError
 
 DYNAMIC_NAMES = {"countdown", "random", "randomreply", "choose", "urlfetch", "time", "weather", "followage"}
-# Only randomreply permits the nested {roll} marker; its result is still literal text.
+# Choices permit simple shared variables; dynamic expressions are not recursively evaluated.
 DYNAMIC = re.compile(
     r"\{(randomreply(?:\s+(?:[^{}]|\{roll\})*)?|"
-    r"(?:countdown|random|choose|urlfetch|time|weather)(?:\s+[^{}]*)?|followage)\}")
+    r"choose(?:\s+(?:[^{}]|\{[a-z_]+\}|\{counter:[a-z0-9_]{1,32}\})*)?|"
+    r"(?:countdown|random|urlfetch|time|weather)(?:\s+[^{}]*)?|followage)\}")
 FIXED_ZONES = {"UTC": 0, "GMT": 0, "EST": -5, "EDT": -4, "CST": -6, "CDT": -5,
                "MST": -7, "MDT": -6, "PST": -8, "PDT": -7}
 

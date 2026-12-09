@@ -110,6 +110,19 @@ class ExtendedVariablesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.render('{choose "Reply A" "Reply B" "Reply C"}'), 'Reply B')
             self.assertEqual(choose.call_args.args[0], ['Reply A', 'Reply B', 'Reply C'])
 
+    async def test_choose_with_target_variables_and_literal_viewer_input(self):
+        template = '{choose "Yameteeee!!! >.<" "Damare {target}!!!" "I will ban you {target}...." "I hate you..." "I will shove you in a canon and fire you to the next universe..." "{target}, baka! Baka baka baka baka bakaaaa!!!!" "Hmph.." "You wanting to eat me, a child, is crazy.."}'
+        for index in range(8):
+            with patch.object(V["random"], "choice", side_effect=lambda options, i=index: options[i]):
+                rendered = await self.render(template, args="theladyleigh")
+                self.assertNotIn("{choose", rendered)
+                self.assertNotIn("{target}", rendered)
+                if index in (1, 2, 5):
+                    self.assertIn("@theladyleigh", rendered)
+        with patch.object(V["random"], "choice", side_effect=lambda options: options[0]):
+            self.assertEqual(await self.render('{choose "Hello {args}" "Other"}', args="{counter:deaths} {user}"),
+                             'Hello {counter:deaths} {user}')
+
     async def test_weighted_responses_use_inclusive_cumulative_thresholds(self):
         for roll, reply in [(1, 'A'), (10, 'A'), (11, 'B'), (80, 'B'), (81, 'C'), (100, 'C')]:
             with patch.object(V['random'], 'randint', return_value=roll):

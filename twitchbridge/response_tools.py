@@ -52,7 +52,12 @@ def apply_response(template, values, counters, source, counter_keys=None, extend
     def replace(match):
         raw = match[0]
         if raw in (extended or {}):
-            return extended[raw]
+            selected = extended[raw]
+            if raw.startswith("{choose "):
+                # Only trusted choice templates get simple substitution. Inserted
+                # viewer input and fetched content remain literal, without recursion.
+                return re.sub(r"\{counter(?::[a-z0-9_]{1,32})?\}|\{[a-z_]+\}", replace, selected)
+            return selected
         counter = COUNTER.fullmatch(raw)
         if counter:
             name = counter[1] or source
