@@ -29,11 +29,22 @@ class CommandDestinationsMixin:
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != guild.id:
             raise BridgeError("Choose a Discord text channel in this linked server.")
         if guild.me is None:
-            raise BridgeError("Paimon's server membership is unavailable.")
+            raise BridgeError("The delivery bot's server membership is unavailable.")
         permissions = channel.permissions_for(guild.me)
         if not permissions.view_channel or not permissions.send_messages:
-            raise BridgeError("Paimon needs View Channel and Send Messages in the destination channel.")
+            raise BridgeError("The delivery bot needs View Channel and Send Messages in the destination channel.")
         return channel
+
+    async def _discord_delivery_guild(self, guild_id):
+        guild = self.bot.get_guild(guild_id)
+        if guild is None or await self.bot.cog_disabled_in_guild(self, guild):
+            raise BridgeError("Command delivery is unavailable in the linked Discord server.")
+        personalbot = self.bot.get_cog("PersonalBot")
+        resolve_guild = getattr(personalbot, "guild_for_delivery", None)
+        delivery_guild = await resolve_guild(guild) if resolve_guild else guild
+        if delivery_guild is None:
+            raise BridgeError("The linked custom bot is currently unavailable.")
+        return guild, delivery_guild
 
     async def _deliver_custom_command(self, guild_id, prepared, platform, source_channel=None):
         async with self._command_lock(guild_id):
@@ -58,6 +69,11 @@ class CommandDestinationsMixin:
                 if target == "discord":
                     if source_channel is None:
                         raise BridgeError("The original Discord channel is unavailable.")
+                    guild, delivery_guild = await self._discord_delivery_guild(guild_id)
+                    if delivery_guild is not guild:
+                        source_channel = delivery_guild.get_channel_or_thread(source_channel.id)
+                        if source_channel is None:
+                            raise BridgeError("The linked custom bot cannot access the original Discord channel.")
                     await source_channel.send(prepared["text"], allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
                     return
             if target == "twitch":
@@ -69,10 +85,8 @@ class CommandDestinationsMixin:
                 return
             if target != "discord":
                 raise BridgeError("The command destination is invalid.")
-            guild = self.bot.get_guild(guild_id)
-            if guild is None or await self.bot.cog_disabled_in_guild(self, guild):
-                raise BridgeError("Command delivery is unavailable in the linked Discord server.")
-            channel = self._command_destination_channel(guild, dest["channel"])
+            _, delivery_guild = await self._discord_delivery_guild(guild_id)
+            channel = self._command_destination_channel(delivery_guild, dest["channel"])
             try:
                 await channel.send(prepared["text"], allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
             except discord.HTTPException:
