@@ -53,6 +53,7 @@ BRIDGED_PREFIX_COMMANDS = {
     "quoteset listroles": "Quotes",
     "quoteset settings": "Quotes",
     "twitchset status": "TwitchBridge",
+    "twitchcommand": "TwitchBridge",
     "twitchcommand list": "TwitchBridge",
     "twitchcommand add": "TwitchBridge",
     "twitchcommand edit": "TwitchBridge",
