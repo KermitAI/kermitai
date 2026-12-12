@@ -54,6 +54,18 @@ BRIDGED_PREFIX_COMMANDS = {
     "quoteset settings": "Quotes",
     "twitchset status": "TwitchBridge",
     "twitchcommand list": "TwitchBridge",
+    "twitchcommand add": "TwitchBridge",
+    "twitchcommand edit": "TwitchBridge",
+    "twitchcommand preview": "TwitchBridge",
+    "twitchcommand destination": "TwitchBridge",
+    "twitchcommand mode": "TwitchBridge",
+    "twitchcommand platform": "TwitchBridge",
+    "twitchcommand permission": "TwitchBridge",
+    "twitchcommand cooldown": "TwitchBridge",
+    "twitchcommand remove": "TwitchBridge",
+    "twitchcommand alias add": "TwitchBridge",
+    "twitchcommand alias list": "TwitchBridge",
+    "twitchcommand alias remove": "TwitchBridge",
 }
 
 
