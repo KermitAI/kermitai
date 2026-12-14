@@ -165,7 +165,7 @@ class ResponseToolsMixin(ExtraVariablesMixin):
         batch = isinstance(template, dict)
         templates = template if batch else {"text": template}
         template = "\n".join(templates.values())
-        values = {"user": user, "args": args, "target": target_mention(args), "url": "https://twitch.tv/" + login if login and re.fullmatch(r"[a-zA-Z0-9_]{1,25}", login) else "", "streak": 0}
+        values = {"user": user, "args": args, "target": target_mention(args), "url": "https://twitch.tv/" + login if login and re.fullmatch(r"[a-zA-Z0-9_]{1,25}", login) else "", "streak": 0, "attendance": 0}
         target = values["target"]
         values["targeturl"] = "https://twitch.tv/" + target[1:] if target else ""
         requested = set(VARIABLE.findall(template))
@@ -187,9 +187,11 @@ class ResponseToolsMixin(ExtraVariablesMixin):
             if game:
                 values["game"] = game
             values["channel"] = cfg["broadcaster"]
-            if twitch_id and "streak" in requested:
+            if twitch_id and requested & {"streak", "attendance"}:
                 viewer = cfg.get("viewer_data", {}).get(cfg["broadcaster_id"], {}).get(str(twitch_id), {})
                 values["streak"] = viewer.get("streak", 0)
+                if cfg.get("streak_settings", {}).get("attendance_enabled", False):
+                    values["attendance"] = viewer.get("attendance_total", 0)
             values.update(extra or {})
             counters = cfg.get("response_counters", {}) if names or countups else {}
             _, updated = apply_response(template, values, counters, source, counter_keys, extended)
@@ -244,7 +246,7 @@ class ResponseToolsMixin(ExtraVariablesMixin):
             return
         await self._record_autoso(guild_id, broadcaster_id, event)
         await self._record_owner_greeting(guild_id, broadcaster_id, event)
-        if not (first.get("enabled") or streak.get("enabled")):
+        if not (first.get("enabled") or streak.get("enabled") or streak.get("attendance_enabled", False)):
             return
         info = await self._stream_info(guild_id)
         if not info["stream"] or info["broadcaster_id"] != broadcaster_id:
@@ -265,6 +267,9 @@ class ResponseToolsMixin(ExtraVariablesMixin):
                 return
             viewers = latest.get("viewer_data", {})
             data = viewers.setdefault(broadcaster_id, {}).setdefault(uid, {})
+            if streak.get("attendance_enabled", False) and data.get("attendance_stream") != stream["id"]:
+                data["attendance_total"] = data.get("attendance_total", 0) + 1
+                data["attendance_stream"] = stream["id"]
             if streak.get("enabled"):
                 streak_count = attendance(data, session["number"], streak.get("break_on_miss", True))
                 if streak.get("greeting_enabled", False) and data.get("streak_greeted_stream") != stream["id"]:

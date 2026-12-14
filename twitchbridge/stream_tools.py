@@ -13,7 +13,7 @@ from .policy import parse_command, twitch_level, chat_text
 from .tool_commands import ToolCommandsMixin
 
 FIRST_DEFAULTS = {"enabled": False, "mode": "ever", "everyone": True, "message": "Welcome {user}!", "users": {}}
-STREAK_DEFAULTS = {"enabled": False, "break_on_miss": True, "greeting_enabled": False,
+STREAK_DEFAULTS = {"attendance_enabled": False, "enabled": False, "break_on_miss": True, "greeting_enabled": False,
                    "message": "Welcome back, {user}! Your stream streak is {streak}!"}
 
 
@@ -170,11 +170,11 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
     async def _monitor_tools_guild(self, gid, cfg):
         try:
             needed = (any(t.get("enabled") for t in cfg.get("timers", {}).values()) or cfg.get("first_message", {}).get("enabled")
-                      or cfg.get("streak_settings", {}).get("enabled") or cfg.get("ad_settings", {}).get("enabled")
+                      or cfg.get("streak_settings", {}).get("attendance_enabled", False) or cfg.get("streak_settings", {}).get("enabled") or cfg.get("ad_settings", {}).get("enabled")
                       or cfg.get("ad_settings", {}).get("end_enabled"))
             if needed:
                 info = await self._stream_info(gid)
-                if info["stream"] and (cfg.get("first_message", {}).get("enabled") or cfg.get("streak_settings", {}).get("enabled")):
+                if info["stream"] and (cfg.get("first_message", {}).get("enabled") or cfg.get("streak_settings", {}).get("attendance_enabled", False) or cfg.get("streak_settings", {}).get("enabled")):
                     await self._observe_stream(gid, info["stream"])
                 if info["stream"] and cfg.get("ad_settings", {}).get("enabled"):
                     await self._refresh_ads(gid, expected=cfg["broadcaster_id"])

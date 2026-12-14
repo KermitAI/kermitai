@@ -53,6 +53,58 @@ class StreamToolsTests(unittest.IsolatedAsyncioTestCase):
         self.event = {"chatter_user_id": "viewer", "chatter_user_name": "Viewer", "chatter_user_login": "viewer", "message": {"text": "hello"}}
         self.cog._send_twitch = AsyncMock()
 
+    async def test_total_attendance_is_opt_in_independent_and_durable(self):
+        self.cfg["streak_settings"].update(enabled=True, greeting_enabled=True)
+        await self.cog._record_presence(1, "stream", self.event)
+        data = self.cfg["viewer_data"]["stream"]["viewer"]
+        self.assertNotIn("attendance_total", data)
+        data = self.cfg["viewer_data"]["stream"]["viewer"]
+        self.assertEqual(data["streak"], 1)
+        self.cog.tool_queue.get_nowait()
+        ctx = types.SimpleNamespace(guild=self.guild, send=AsyncMock())
+        before = copy.deepcopy(self.cfg["streak_settings"])
+        await self.cog.streak_attendance(ctx, True)
+        for key, value in before.items():
+            if key != "attendance_enabled":
+                self.assertEqual(self.cfg["streak_settings"][key], value)
+        await self.cog._record_presence(1, "stream", self.event)
+        data = self.cfg["viewer_data"]["stream"]["viewer"]
+        self.assertEqual(data["streak"], 1)
+        data = self.cfg["viewer_data"]["stream"]["viewer"]
+        self.assertEqual(data["attendance_total"], 1)
+        self.assertTrue(self.cog.tool_queue.empty())
+        self.cog.presence_seen.clear()
+        await self.cog._record_presence(1, "stream", self.event)
+        data = self.cfg["viewer_data"]["stream"]["viewer"]
+        self.assertEqual(data["attendance_total"], 1)
+        # Another observed stream is missed, breaking the consecutive streak.
+        await self.cog._observe_stream(1, dict(self.live["stream"], id="s2", started_at="2026-11-23T12:00:00Z"))
+        self.live["stream"].update(id="s3", started_at="2026-11-24T12:00:00Z")
+        await self.cog._record_presence(1, "stream", self.event)
+        data = self.cfg["viewer_data"]["stream"]["viewer"]
+        self.assertEqual(data["streak"], 1)
+        data = self.cfg["viewer_data"]["stream"]["viewer"]
+        self.assertEqual(data["attendance_total"], 2)
+        self.assertEqual(self.cog.tool_queue.qsize(), 1)
+        self.assertEqual(await self.cog._render_shared(1, '{streak}/{attendance}', twitch_id='viewer'), '1/2')
+        await self.cog.streak_attendance(ctx, False)
+        self.live["stream"].update(id="s4", started_at="2026-11-25T12:00:00Z")
+        await self.cog._record_presence(1, "stream", self.event)
+        data = self.cfg["viewer_data"]["stream"]["viewer"]
+        self.assertEqual(data["streak"], 2)
+        data = self.cfg["viewer_data"]["stream"]["viewer"]
+        self.assertEqual(data["attendance_total"], 2)
+
+    async def test_attendance_without_streak_tracking_sends_no_greeting(self):
+        self.cfg["streak_settings"]["attendance_enabled"] = True
+        await self.cog._record_presence(1, "stream", self.event)
+        data = self.cfg["viewer_data"]["stream"]["viewer"]
+        self.assertEqual(data["attendance_total"], 1)
+        self.assertNotIn("streak", data)
+        self.assertTrue(self.cog.tool_queue.empty())
+        await self.cog._record_presence(1, "stream", dict(self.event, chatter_user_id="other"))
+        self.assertEqual(self.cfg["viewer_data"]["stream"]["other"]["attendance_total"], 1)
+
     async def test_concurrent_counter_calls_are_atomic_and_persist(self):
         replies = await asyncio.gather(*[self.cog._render_shared(1, "{counter:deaths}", source="death") for _ in range(10)])
         self.assertEqual(sorted(map(int, replies)), list(range(1, 11)))

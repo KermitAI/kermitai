@@ -578,6 +578,17 @@ class ToolCommandsMixin:
         await self._edit_tools(ctx.guild, "streak_settings", lambda data: data.update(enabled=enabled))
         await ctx.send("Stream streak tracking enabled." if enabled else "Stream streak tracking disabled.")
 
+    @twitchstreak.command(name="attendance")
+    @staff_only()
+    async def streak_attendance(self, ctx, enabled: bool = None):
+        """Toggle independent total attendance; use {attendance} in existing messages."""
+        if enabled is not None:
+            await self._edit_tools(ctx.guild, "streak_settings", lambda data: data.update(attendance_enabled=enabled))
+        settings = await self.config.guild(ctx.guild).streak_settings()
+        await ctx.send(f"Total attendance tracking: {settings.get('attendance_enabled', False)}. "
+                       "Use {attendance} in existing messages. Streak settings and counts are unchanged; "
+                       "attendance counts first chat messages per live stream from when enabled, without an extra greeting.")
+
     @twitchstreak.command(name="greeting")
     async def streak_greeting(self, ctx, enabled: bool):
         """Enable a separate first-message-per-stream streak greeting."""
@@ -606,6 +617,7 @@ class ToolCommandsMixin:
         settings = cfg.get("streak_settings", {})
         viewers = cfg.get("viewer_data", {}).get(cfg["broadcaster_id"], {})
         await ctx.send(f"Streak tracking: {settings.get('enabled', False)} | "
+                       f"Total attendance tracking: {settings.get('attendance_enabled', False)} | "
                        f"Per-stream greetings: {settings.get('greeting_enabled', False)} | "
                        f"Break on missed stream: {settings.get('break_on_miss', True)} | "
                        f"Tracked viewers: {sum('streak' in data for data in viewers.values())} | "
@@ -657,7 +669,8 @@ class ToolCommandsMixin:
             identity = await self._lookup_twitch(username)
             cfg = await self.config.guild(ctx.guild).all()
             data = cfg.get("viewer_data", {}).get(cfg["broadcaster_id"], {}).get(identity["id"], {})
-            await ctx.send(f"{identity['login']}: stream streak {data.get('streak', 0)}.")
+            suffix = f" Total streams attended: {data.get('attendance_total', 0)}." if cfg.get("streak_settings", {}).get("attendance_enabled", False) else ""
+            await ctx.send(f"{identity['login']}: stream streak {data.get('streak', 0)}." + suffix)
         except (BridgeError, ValueError) as exc:
             await ctx.send(str(exc))
 

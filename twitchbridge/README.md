@@ -1955,3 +1955,26 @@ identified actor require a username context; anonymous events display Unavailabl
 Viewer input and fetched text are never interpreted as additional countup markers.
 Counts record successful rendering, so a later delivery failure can still leave
 the count incremented, like existing response counters.
+
+### Independent total stream attendance
+
+Discord Moderator+ can enable a second count alongside existing streaks:
+```
+.twitchstreak attendance true
+.twitchstreak attendance
+.twitchstreak message Welcome {user}! Streak: {streak} streams; total attendance: {attendance} streams!
+```
+Attendance defaults off and never changes existing streak counts, break-on-miss
+policy, greeting settings, or message templates. It counts the first live chat
+message per Twitch account per stream, persists across reloads, and does not
+reset for missed streams. It also works when streak tracking is disabled.
+There is no additional attendance greeting: add `{attendance}` to any existing
+shared-variable response. The existing streak greeting and !streak message can
+show both values. `.twitchstreak status` shows the toggle and `.twitchstreak view
+<username>` includes the total when enabled.
+
+Tracking starts when enabled; no historical attendance is inferred from streaks.
+Disabling pauses counting and retains saved totals; the variable displays 0 while
+disabled. Re-enabling resumes, without counting the same stream twice. Attendance
+is based on chat participation, not silent viewing. Existing viewer-data deletion
+(including twitchstreak forget) also removes that viewer's attendance history.
