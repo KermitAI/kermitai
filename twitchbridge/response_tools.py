@@ -176,6 +176,7 @@ class ResponseToolsMixin(ExtraVariablesMixin):
         if requested & STREAM_FIELDS:
             values.update(await self._stream_values(guild_id))
         extended = await self._extra_variables(guild_id, template, twitch_id=twitch_id)
+        countups = {m[0] for m in DYNAMIC.finditer(template) if m[1].split()[0] == "countup"}
         names = {match[1] or source for match in COUNTER.finditer(template)}
         counter_keys, game, bid = await self._counter_context(guild_id, names)
         async with self._tool_lock(guild_id):
@@ -190,8 +191,18 @@ class ResponseToolsMixin(ExtraVariablesMixin):
                 viewer = cfg.get("viewer_data", {}).get(cfg["broadcaster_id"], {}).get(str(twitch_id), {})
                 values["streak"] = viewer.get("streak", 0)
             values.update(extra or {})
-            counters = cfg.get("response_counters", {}) if COUNTER.search(template) else {}
+            counters = cfg.get("response_counters", {}) if names or countups else {}
             _, updated = apply_response(template, values, counters, source, counter_keys, extended)
+            if countups:
+                # Explicit target first; greetings/events can use the actor login.
+                subject = target or ("@" + login if login else "")
+                if not subject and target_identity:
+                    subject = "@" + target_identity.get("login", "")
+                if not re.fullmatch(r"@[a-zA-Z0-9_]{1,25}", subject):
+                    raise ValueError("{countup user} needs a target username or an identified Twitch user.")
+                key = f"countup:{bid}:{source}:{subject[1:].lower()}"
+                updated[key] = updated.get(key, 0) + 1
+                extended.update({raw: str(updated[key]) for raw in countups})
             rendered = {}
             for field, part in templates.items():
                 text, _ = apply_response(part, values, updated, source, counter_keys, extended, increment=False)

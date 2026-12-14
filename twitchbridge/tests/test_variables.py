@@ -105,6 +105,34 @@ class ExtendedVariablesTests(unittest.IsolatedAsyncioTestCase):
     async def render(self, text, **kwargs):
         return await self.cog._render_shared(1, text, **kwargs)
 
+    async def test_countup_tracks_target_per_source_and_normalizes_mentions(self):
+        self.assertEqual(await self.render('{target}: {countup user}', args='Alexx', source='bonk'), '@Alexx: 1')
+        self.assertEqual(await self.render('{countup user}', args='@alexx', source='bonk'), '2')
+        self.assertEqual(await self.render('{countup user}', args='Other', source='bonk'), '1')
+        self.assertEqual(await self.render('{countup user}', args='Alexx', source='hug'), '1')
+        self.assertEqual(await self.render('{countup user} {countup user}', args='Alexx', source='bonk'), '3 3')
+
+    async def test_countup_preview_batch_and_actor_fallback(self):
+        self.assertEqual(await self.render('{countup user}', login='alexx', preview=True), '1')
+        self.assertEqual(await self.render({'body': '{countup user}', 'footer': '{countup user}'}, login='alexx'),
+                         {'body': '1', 'footer': '1'})
+        self.assertEqual(await self.render('{countup user}', login='alexx'), '2')
+        with self.assertRaises(ValueError):
+            await self.render('{countup user}')
+        with self.assertRaises(ValueError):
+            V['parse_variable']('countup unsupported')
+
+    async def test_countup_preserves_other_counters_and_does_not_parse_viewer_input(self):
+        self.assertEqual(await self.render('{counter} {countup user} {args}', args='Alexx {countup user}', source='bonk'),
+                         '1 1 Alexx {countup user}')
+        self.assertEqual(await self.render('{counter} {countup user}', args='Alexx', source='bonk'), '2 2')
+        for kind in KINDS:
+            self.assertEqual(VALIDATE(kind, '{countup user}'), '{countup user}')
+        value = await self.cog._event_countups(1, '{countup user}', 'raid', {'from_broadcaster_user_login': 'Alexx'})
+        self.assertEqual(value, {'{countup user}': '1'})
+        self.assertEqual(await self.cog._event_countups(1, '{countup user}', 'cheer', {'is_anonymous': True}),
+                         {'{countup user}': 'Unavailable'})
+
     async def test_choose_supports_many_quoted_replies(self):
         with patch.object(V["random"], 'choice', return_value='Reply B') as choose:
             self.assertEqual(await self.render('{choose "Reply A" "Reply B" "Reply C"}'), 'Reply B')

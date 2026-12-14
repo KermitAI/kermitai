@@ -1933,3 +1933,25 @@ require Paimon's bot account to be a Twitch moderator with the announcements sco
 Sending failures do not fall back to chat. Owner-only commands retain their
 bot-owner-only editing restriction. Global commands remain chat, and importing a
 local command into the global library discards this local mode setting.
+
+### Per-user countup variable
+
+Use `{countup user}` to increment a persistent counter for a targeted Twitch
+username, separately for each command/feature source and linked broadcaster:
+```
+.twitchcommand add bonk {target} has been bonked {countup user} times!
+```
+`!bonk Alexx` returns `@Alexx has been bonked 1 times!`; subsequent uses return
+2, 3, etc. Username casing and a leading @ do not split the count. Aliases use
+the canonical command's count. Counts survive restarts, but follow usernames
+rather than Twitch account renames. Repeated markers in one response/layout
+increment only once. Preview shows the next number without saving it.
+
+The variable works through the shared renderer used by custom/global commands,
+triggers, greetings, shoutouts, timers, ad messages and quote layouts, plus
+channel events. An explicit username argument is preferred; otherwise the
+identified triggering Twitch user's login is used. Features with no target or
+identified actor require a username context; anonymous events display Unavailable.
+Viewer input and fetched text are never interpreted as additional countup markers.
+Counts record successful rendering, so a later delivery failure can still leave
+the count incremented, like existing response counters.

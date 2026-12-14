@@ -15,12 +15,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import aiohttp
 from .errors import BridgeError
 
-DYNAMIC_NAMES = {"countdown", "random", "randomreply", "choose", "urlfetch", "time", "weather", "followage"}
+DYNAMIC_NAMES = {"countup", "countdown", "random", "randomreply", "choose", "urlfetch", "time", "weather", "followage"}
 # Choices permit simple shared variables; dynamic expressions are not recursively evaluated.
 DYNAMIC = re.compile(
     r"\{(randomreply(?:\s+(?:[^{}]|\{roll\})*)?|"
     r"choose(?:\s+(?:[^{}]|\{[a-z_]+\}|\{counter:[a-z0-9_]{1,32}\})*)?|"
-    r"(?:countdown|random|urlfetch|time|weather)(?:\s+[^{}]*)?|followage)\}")
+    r"(?:countup|countdown|random|urlfetch|time|weather)(?:\s+[^{}]*)?|followage)\}")
 FIXED_ZONES = {"UTC": 0, "GMT": 0, "EST": -5, "EDT": -4, "CST": -6, "CDT": -5,
                "MST": -7, "MDT": -6, "PST": -8, "PDT": -7}
 
@@ -61,6 +61,8 @@ def parse_variable(body):
     if not parts or parts[0] not in DYNAMIC_NAMES:
         raise ValueError("Unknown response variable.")
     name, args = parts[0], parts[1:]
+    if name == "countup" and args != ["user"]:
+        raise ValueError("Use {countup user} to count uses against the target username.")
     if name == "choose" and not args:
         raise ValueError('Use {choose "Response A" "Response B"}.')
     if name == "random":
@@ -269,6 +271,8 @@ class ExtraVariablesMixin:
         # Parse every expression first so bad syntax cannot trigger partial network work.
         expressions = [(raw, *parse_variable(raw[1:-1])) for raw in matches]
         for raw, name, args in expressions:
+            if name == "countup":
+                continue  # Persistent counters are resolved under the shared rendering lock.
             try:
                 if name == "countdown":
                     now = datetime.now(timezone.utc)

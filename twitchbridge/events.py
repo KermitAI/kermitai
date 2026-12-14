@@ -12,7 +12,7 @@ from redbot.core import commands
 from .errors import BridgeError
 from .ads import ad_break_tracking
 from .permissions import staff_only
-from .variables import mask_extended
+from .variables import DYNAMIC, mask_extended
 from .policy import RecentMessages, reconnect_url
 
 API = "https://api.twitch.tv/helix/"
@@ -320,6 +320,7 @@ class ChannelEventsMixin:
                 usergame = await self._event_usergame(kind, template, event)
                 uid = None if event.get("is_anonymous") else event.get("from_broadcaster_user_id" if kind == "raid" else "user_id")
                 extended = await self._extra_variables(guild_id, template, twitch_id=uid)
+                extended.update(await self._event_countups(guild_id, template, kind, event))
                 text = render_event(kind, template, event, cfg["broadcaster"], game, usergame, extended)
                 if not text:
                     raise ValueError("The event message rendered as empty text.")
@@ -439,11 +440,24 @@ class ChannelEventsMixin:
         game = await self._template_game(ctx.guild.id, template)
         try:
             extended = await self._extra_variables(ctx.guild.id, template)
+            extended.update(await self._event_countups(ctx.guild.id, template, kind, example, preview=True))
         except ValueError as exc:
             await ctx.send(str(exc))
             return
         text = render_event(kind, template, example, cfg["broadcaster"] or "your channel", game, "Example game", extended)
         await ctx.send(f"Preview ({kind}): {text}", allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+
+    async def _event_countups(self, guild_id, template, kind, event, preview=False):
+        raw = {m[0] for m in DYNAMIC.finditer(template) if m[1].split()[0] == "countup"}
+        if not raw:
+            return {}
+        login = None if event.get("is_anonymous") else event.get(
+            "from_broadcaster_user_login" if kind == "raid" else "user_login")
+        if not login:
+            return {item: "Unavailable" for item in raw}
+        value = await self._render_shared(guild_id, "{countup user}",
+            source="event:" + kind, login=login, preview=preview)
+        return {item: value for item in raw}
 
     @twitchevents.command(name="status")
     async def event_status(self, ctx):
