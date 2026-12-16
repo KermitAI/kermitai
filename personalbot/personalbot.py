@@ -5,6 +5,7 @@ from copy import copy
 
 import discord
 from discord import app_commands
+from discord.ext.commands import ArgumentParsingError
 from cryptography.fernet import Fernet
 from redbot.core import Config, commands
 from redbot.core.data_manager import cog_data_path
@@ -301,12 +302,31 @@ class PersonalBot(commands.Cog):
         for word in words[1:]:
             if not isinstance(command, commands.Group):
                 break
-            command = command.all_commands.get(word)
-            if command is None:
-                return False
+            subcommand = command.all_commands.get(word)
+            if subcommand is None:
+                return (
+                    command.qualified_name == "crate"
+                    and command.cog is not None
+                    and command.cog is self.bot.get_cog("Crates")
+                    and self.is_named_crate_pull(ctx)
+                )
+            command = subcommand
         cog_name = BRIDGED_PREFIX_COMMANDS.get(command.qualified_name)
         cog = self.bot.get_cog(cog_name) if cog_name else None
         return cog is not None and command.cog is cog
+
+    @staticmethod
+    def is_named_crate_pull(ctx):
+        # Match the argument parsing used by the crate group's fallback callback.
+        view = copy(ctx.view)
+        try:
+            view.skip_ws()
+            crate_name = view.get_quoted_word()
+            view.skip_ws()
+            action = view.get_quoted_word()
+        except ArgumentParsingError:
+            return False
+        return bool(crate_name and action and action.lower() == "pull")
 
     def allow_primary_prefix(self, ctx):
         if (
