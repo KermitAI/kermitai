@@ -1978,3 +1978,11 @@ Disabling pauses counting and retains saved totals; the variable displays 0 whil
 disabled. Re-enabling resumes, without counting the same stream twice. Attendance
 is based on chat participation, not silent viewing. Existing viewer-data deletion
 (including twitchstreak forget) also removes that viewer's attendance history.
+
+`{countup user}` can also appear inside quoted `{choose}` options. The selected
+option renders the username and count; repeated countup markers across options
+still increment the target's count only once per command render. Preview does
+not save the increment. For example:
+```
+{choose "{user} bonks {target}! Bonked {countup user} times!" "BONK! {target} has been bonked {countup user} times!"}
+```

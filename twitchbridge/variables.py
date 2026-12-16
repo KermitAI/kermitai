@@ -19,7 +19,7 @@ DYNAMIC_NAMES = {"countup", "countdown", "random", "randomreply", "choose", "url
 # Choices permit simple shared variables; dynamic expressions are not recursively evaluated.
 DYNAMIC = re.compile(
     r"\{(randomreply(?:\s+(?:[^{}]|\{roll\})*)?|"
-    r"choose(?:\s+(?:[^{}]|\{[a-z_]+\}|\{counter:[a-z0-9_]{1,32}\})*)?|"
+    r"choose(?:\s+(?:[^{}]|\{[a-z_]+\}|\{counter:[a-z0-9_]{1,32}\}|\{countup\s+user\})*)?|"
     r"(?:countup|countdown|random|urlfetch|time|weather)(?:\s+[^{}]*)?|followage)\}")
 FIXED_ZONES = {"UTC": 0, "GMT": 0, "EST": -5, "EDT": -4, "CST": -6, "CDT": -5,
                "MST": -7, "MDT": -6, "PST": -8, "PDT": -7}

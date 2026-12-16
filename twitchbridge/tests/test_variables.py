@@ -133,6 +133,40 @@ class ExtendedVariablesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.cog._event_countups(1, '{countup user}', 'cheer', {'is_anonymous': True}),
                          {'{countup user}': 'Unavailable'})
 
+    async def test_choose_nested_countup_increments_once_for_all_options(self):
+        bonks = [
+            'on the head with a hammer!', 'with a rolled-up newspaper!',
+            'with a baseball bat!', 'with a squeaky toy. SQUEAK!',
+            'with a pool noodle from across the room!', 'with a stale baguette. CRUNCH!',
+            'with a pillow and accidentally starts a pillow fight!',
+            'with a rubber chicken. The chicken screams louder!',
+            'with an empty wrapping paper tube. It makes a perfect BONK!',
+            'with an inflatable banana!', 'with a foam sword and rolls a natural 20!',
+            'with a plush frog. Ribbit!', 'with a giant marshmallow. It sticks!',
+            'with a balloon. POP!', 'with an oven mitt. Fresh out of the drawer!',
+            'with a giant plush Paimon. She demands a snack for her trouble!',
+            'with a foam finger and declares it the number one bonk!',
+            'with a plush UFO. Chat blames aliens!']
+        hugs = ['in a big bear hug!', 'in a cozy blanket burrito hug!',
+                'and a little squeeze for good luck!', 'with a hot cocoa!',
+                'straight through the screen!', 'with all nine fluffy tails!',
+                'with confetti!', 'and sits with them for a while.',
+                'with Paimon. Group hug!', 'with a bonus pat on the back!']
+        for source, phrases, verb in [('bonk', bonks, 'bonked'), ('hug', hugs, 'hugged')]:
+            options = ['{user} ' + verb + ' {target} ' + phrase +
+                       ' {target} has been ' + verb + ' {countup user} times!' for phrase in phrases]
+            template = '{choose ' + ' '.join('"' + option + '"' for option in options) + '}'
+            self.assertGreater(len(template), 500)
+            for index, option in enumerate(options):
+                with patch.object(V['random'], 'choice', side_effect=lambda choices, i=index: choices[i]):
+                    expected = option.replace('{user}', 'Lee').replace('{target}', '@Alexx').replace('{countup user}', str(index + 1))
+                    self.assertEqual(await self.render(template, user='Lee', args='Alexx', source=source), expected)
+                    self.assertEqual(await self.render(template, user='Lee', args='Alexx', source=source, preview=True),
+                                     option.replace('{user}', 'Lee').replace('{target}', '@Alexx').replace('{countup user}', str(index + 2)))
+        with patch.object(V['random'], 'choice', side_effect=lambda choices: choices[0]):
+            self.assertEqual(await self.render('{choose "{args}: {countup user}/{countup user}" "Other"}',
+                             args='Other {countup user}', source='safe'), 'Other {countup user}: 1/1')
+
     async def test_choose_supports_many_quoted_replies(self):
         with patch.object(V["random"], 'choice', return_value='Reply B') as choose:
             self.assertEqual(await self.render('{choose "Reply A" "Reply B" "Reply C"}'), 'Reply B')

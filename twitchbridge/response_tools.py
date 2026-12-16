@@ -56,7 +56,7 @@ def apply_response(template, values, counters, source, counter_keys=None, extend
             if raw.startswith("{choose "):
                 # Only trusted choice templates get simple substitution. Inserted
                 # viewer input and fetched content remain literal, without recursion.
-                return re.sub(r"\{counter(?::[a-z0-9_]{1,32})?\}|\{[a-z_]+\}", replace, selected)
+                return re.sub(r"\{countup\s+user\}|\{counter(?::[a-z0-9_]{1,32})?\}|\{[a-z_]+\}", replace, selected)
             return selected
         counter = COUNTER.fullmatch(raw)
         if counter:
@@ -176,7 +176,7 @@ class ResponseToolsMixin(ExtraVariablesMixin):
         if requested & STREAM_FIELDS:
             values.update(await self._stream_values(guild_id))
         extended = await self._extra_variables(guild_id, template, twitch_id=twitch_id)
-        countups = {m[0] for m in DYNAMIC.finditer(template) if m[1].split()[0] == "countup"}
+        countups = {m[0] for m in re.finditer(r"\{countup\s+user\}", template)}
         names = {match[1] or source for match in COUNTER.finditer(template)}
         counter_keys, game, bid = await self._counter_context(guild_id, names)
         async with self._tool_lock(guild_id):
