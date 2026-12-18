@@ -18,11 +18,12 @@ def panel(record, aid=None):
     embed.add_field(name="Channel", value=f"<#{record['channel']}>")
     embed.add_field(name="Schedule", value=timing, inline=False)
     embed.add_field(name="Status", value="Paused" if record["paused"] else "Enabled")
+    embed.add_field(name="Mentions", value="Allowed" if record.get("allow_mentions") else "Disabled")
     if record.get("next") and not record["paused"]:
         embed.add_field(name="Next post", value=f"<t:{int(record['next'])}:F>", inline=False)
     if record.get("error"):
         embed.add_field(name="Last delivery error", value=record["error"], inline=False)
-    embed.set_footer(text=f"ID: {aid}" if aid else "Preview • Save to activate • Mentions do not ping")
+    embed.set_footer(text=f"ID: {aid}" if aid else "Preview • Save to activate")
     return embed
 
 
@@ -95,7 +96,7 @@ class AnnouncementPanel(discord.ui.View):
         self.original = copy.deepcopy(record)
         self.record = copy.deepcopy(record) if record else dict(message="", channel=ctx.channel.id,
             mode="interval", interval=3600, interval_label="1 hour", times=["09:00"], timezone="UTC", paused=False)
-        for action in ("Message", "Channel", "Interval", "Daily times", "Timezone", "Pause / Resume", "Save", "Delete", "Exit"):
+        for action in ("Message", "Channel", "Interval", "Daily times", "Timezone", "Pause / Resume", "Allow Mentions", "Force Run", "Save", "Delete", "Exit"):
             button = discord.ui.Button(label=action, style=discord.ButtonStyle.success if action == "Save" else discord.ButtonStyle.danger if action == "Delete" else discord.ButtonStyle.secondary)
             async def callback(interaction, action=action):
                 async with self.lock:
@@ -110,11 +111,21 @@ class AnnouncementPanel(discord.ui.View):
                         self.record["paused"] = not self.record["paused"]
                         await interaction.response.defer()
                         await self.refresh()
+                    elif action == "Allow Mentions":
+                        self.record["allow_mentions"] = not self.record.get("allow_mentions", False)
+                        await interaction.response.defer()
+                        await self.refresh()
+                    elif action == "Force Run":
+                        await interaction.response.defer(ephemeral=True)
+                        await self.cog.force_run(interaction, self)
+
                     elif action in ("Save", "Delete"):
                         await interaction.response.defer(ephemeral=True)
                         await self.cog.commit(interaction, self, delete=action == "Delete")
                     else:
                         await interaction.response.send_modal(SettingModal(self, action))
+            if action == "Force Run" and not self.aid:
+                button.disabled = True
             button.callback = callback
             self.add_item(button)
 
@@ -272,6 +283,18 @@ class Schedular(commands.Cog):
                 if not permissions.view_channel or not permissions.send_messages:
                     await interaction.followup.send("I need View Channel and Send Messages in that channel.", ephemeral=True)
                     return
+                if record.get("allow_mentions"):
+                    user_perms = channel.permissions_for(interaction.user)
+                    if not user_perms.view_channel or not user_perms.send_messages:
+                        await interaction.followup.send("You need View Channel and Send Messages to allow mentions in this channel.", ephemeral=True)
+                        return
+                    try:
+                        record["mention_policy"] = self.mention_policy(channel, interaction.user, record["message"])
+                    except ValueError as error:
+                        await interaction.followup.send(str(error), ephemeral=True)
+                        return
+                else:
+                    record.pop("mention_policy", None)
                 record["next"] = next_run(record, time.time())
                 record["error"] = ""
                 record["revision"] = uuid.uuid4().hex
@@ -282,6 +305,69 @@ class Schedular(commands.Cog):
         await view.message.edit(content="Announcement deleted." if delete else f"Announcement saved. ID: {view.aid}", view=None,
             embed=None if delete else panel(record, view.aid))
         await interaction.followup.send("Deleted." if delete else "Saved. The next post is shown in the panel.", ephemeral=True)
+
+    @staticmethod
+    def mention_policy(channel, actor, message):
+        permissions = channel.permissions_for(actor)
+        everyone = "@everyone" in message or "@here" in message
+        if everyone and not permissions.mention_everyone:
+            raise ValueError("You need Mention Everyone permission in this channel to use @everyone or @here.")
+        roles = []
+        for role_id in dict.fromkeys(re.findall(r"<@&([0-9]{1,20})>", message)):
+            role = channel.guild.get_role(int(role_id))
+            if role is None or role.is_default():
+                continue
+            if not role.mentionable and not permissions.mention_everyone:
+                raise ValueError(f"You cannot mention the {role.name} role in this channel.")
+            roles.append(role.id)
+        if len(roles) > 100:
+            raise ValueError("An announcement can mention up to 100 roles.")
+        return {"roles": roles, "everyone": everyone}
+
+    @staticmethod
+    def delivery_mentions(record):
+        if not record.get("allow_mentions"):
+            return discord.AllowedMentions.none()
+        policy = record.get("mention_policy", {})
+        return discord.AllowedMentions(
+            users=True, roles=[discord.Object(id=role_id) for role_id in policy.get("roles", [])],
+            everyone=bool(policy.get("everyone")), replied_user=False,
+        )
+
+    async def send_announcement(self, guild, record):
+        channel = guild.get_channel(record["channel"])
+        if not isinstance(channel, discord.TextChannel):
+            raise ValueError("Channel missing. Select another channel and save.")
+        return await channel.send(record["message"], allowed_mentions=self.delivery_mentions(record))
+
+    async def force_run(self, interaction, view):
+        guild = interaction.guild
+        async with self.lock(guild.id):
+            group = self.config.guild_from_id(guild.id).announcements
+            record = await group.get_raw(view.aid, default=None)
+            if record is None or record.get("revision") != view.original.get("revision"):
+                await interaction.followup.send("This announcement changed or was deleted. Reopen its panel.", ephemeral=True)
+                return
+            channel = guild.get_channel(record["channel"])
+            if not isinstance(channel, discord.TextChannel):
+                await interaction.followup.send("The saved channel is missing.", ephemeral=True)
+                return
+            permissions = channel.permissions_for(interaction.user)
+            if not permissions.view_channel or not permissions.send_messages:
+                await interaction.followup.send("You need View Channel and Send Messages in the destination.", ephemeral=True)
+                return
+            try:
+                if record.get("allow_mentions"):
+                    self.mention_policy(channel, interaction.user, record["message"])
+                message = await self.send_announcement(guild, record)
+            except ValueError as error:
+                await interaction.followup.send(str(error), ephemeral=True)
+                return
+            except discord.HTTPException:
+                await interaction.followup.send("Paimon could not post the announcement. Check channel permissions.", ephemeral=True)
+                return
+        await interaction.followup.send(f"Announcement posted: {message.jump_url}", ephemeral=True)
+
 
     async def tick(self):
         for gid in await self.config.all_guilds():
@@ -298,11 +384,8 @@ class Schedular(commands.Cog):
                     # Reserve the next occurrence before delivery: no catch-up bursts or rapid retries.
                     record["next"] = next_run(record, now + 899 if record["mode"] == "daily" else now)
                     await group.set_raw(aid, value=record)
-                    channel = guild.get_channel(record["channel"])
                     try:
-                        if not isinstance(channel, discord.TextChannel):
-                            raise ValueError("Channel missing. Select another channel and save.")
-                        await channel.send(record["message"], allowed_mentions=discord.AllowedMentions.none())
+                        await self.send_announcement(guild, record)
                     except (discord.HTTPException, ValueError) as error:
                         record["error"] = "Unable to deliver. Check channel access and Send Messages permission." if isinstance(error, discord.HTTPException) else str(error)
                     else:
