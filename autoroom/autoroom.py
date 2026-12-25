@@ -49,6 +49,7 @@ class AutoRoom(
     }
     default_autoroom_source_settings: ClassVar[dict[str, int | str | None]] = {
         "dest_category_id": None,
+        "access_role_id": None,
         "room_type": "public",
         "legacy_text_channel": False,
         "text_channel_hint": None,
@@ -60,6 +61,7 @@ class AutoRoom(
     }
     default_channel_settings: ClassVar[dict[str, int | list[int] | None]] = {
         "source_channel": None,
+        "access_role_id": None,
         "owner": None,
         "associated_text_channel": None,
         "denied": [],
@@ -401,6 +403,10 @@ class AutoRoom(
         dest_category = guild.get_channel(autoroom_source_config["dest_category_id"])
         if not isinstance(dest_category, discord.CategoryChannel):
             return
+        access_role_id = autoroom_source_config["access_role_id"]
+        access_roles = self.get_access_roles(autoroom_source, access_role_id)
+        if not access_roles:
+            return  # A deleted role must never turn a restricted source into @everyone access.
         required_check, optional_check, _ = self.check_perms_source_dest(
             autoroom_source, dest_category
         )
@@ -442,7 +448,7 @@ class AutoRoom(
         perms = Perms()
         dest_perms = dest_category.permissions_for(dest_category.guild.me)
         source_overwrites = autoroom_source.overwrites or {}
-        member_roles = self.get_member_roles(autoroom_source)
+        room_perms = autoroom_source_config["perms"]
         for target, permissions in source_overwrites.items():
             # We can't put manage_roles in overwrites, so just get rid of it
             permissions.update(manage_roles=None)
@@ -456,16 +462,18 @@ class AutoRoom(
                         failed_checks[name] = None
             if failed_checks:
                 permissions.update(**failed_checks)
+            if access_role_id is not None and isinstance(target, discord.Role) and target not in access_roles:
+                # Other inherited role grants could override the room's access mode.
+                for permission in ("view_channel", "connect"):
+                    if getattr(permissions, permission) is True:
+                        permissions.update(**{permission: None})
             perms.overwrite(target, permissions)
-            if member_roles and target in member_roles:
-                # If we have member roles and this target is one, apply AutoRoom type permissions
-                perms.update(target, autoroom_source_config["perms"]["access"])
 
-        # Update overwrites for default role to account for AutoRoom type
-        if member_roles:
-            perms.update(guild.default_role, autoroom_source_config["perms"]["deny"])
-        else:
-            perms.update(guild.default_role, autoroom_source_config["perms"]["access"])
+        if guild.default_role not in access_roles:
+            perms.update(guild.default_role, room_perms["deny"])
+        if access_role_id is None:
+            for role in access_roles:
+                perms.update(role, room_perms["access"])
 
         # Bot overwrites
         perms.update(guild.me, self.perms_bot_dest)
@@ -485,7 +493,10 @@ class AutoRoom(
             additional_allowed_roles += await self.bot.get_admin_roles(guild)
         for role in additional_allowed_roles:
             # Add all the mod/admin roles, if required
-            perms.update(role, autoroom_source_config["perms"]["allow"])
+            if access_role_id is None or role != guild.default_role:
+                perms.update(role, room_perms["allow"])
+        if access_role_id is not None:
+            perms.update(access_roles[0], room_perms["access"])
 
         # Create new AutoRoom
         voice_channel_config = {
@@ -500,11 +511,11 @@ class AutoRoom(
         if autoroom_source.rtc_region:
             voice_channel_config["rtc_region"] = autoroom_source.rtc_region
         new_voice_channel = await guild.create_voice_channel(**voice_channel_config)
-        await self.config.channel(new_voice_channel).source_channel.set(
-            autoroom_source.id
-        )
-        if autoroom_source_config["room_type"] != "server":
-            await self.config.channel(new_voice_channel).owner.set(member.id)
+        async with self.config.channel(new_voice_channel).all() as settings:
+            settings["source_channel"] = autoroom_source.id
+            settings["access_role_id"] = access_role_id
+            if autoroom_source_config["room_type"] != "server":
+                settings["owner"] = member.id
         try:
             await member.move_to(
                 new_voice_channel, reason="AutoRoom: Move user to new AutoRoom."
@@ -1045,6 +1056,16 @@ class AutoRoom(
                 and overwrite.pair()[0].connect
             )
         return member_roles
+
+    def get_access_roles(
+        self, autoroom_source: discord.VoiceChannel, access_role_id: int | None
+    ) -> list[discord.Role]:
+        """Resolve the default room access roles, including legacy source detection."""
+        guild = autoroom_source.guild
+        if access_role_id is None:
+            return self.get_member_roles(autoroom_source) or [guild.default_role]
+        role = guild.get_role(access_role_id)
+        return [role] if role is not None else []
 
     async def get_bot_roles(self, guild: discord.Guild) -> list[discord.Role]:
         """Get the additional bot roles that are added to each AutoRoom."""

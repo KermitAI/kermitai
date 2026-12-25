@@ -87,12 +87,12 @@ class AutoRoomSetCommands(MixinMeta, ABC):
                     "Owner Manage Channel",
                     "False",
                 )
-            member_roles = self.get_member_roles(source_channel)
-            if member_roles:
-                autoroom_section.add(
-                    "Member Roles" if len(member_roles) > 1 else "Member Role",
-                    ", ".join(role.name for role in member_roles),
-                )
+            access_role_id = avc_settings["access_role_id"]
+            access_roles = self.get_access_roles(source_channel, access_role_id)
+            access_label = ", ".join(role.name for role in access_roles) or "Unavailable role"
+            if access_role_id is None:
+                access_label = f"Follow source permissions ({access_label})"
+            autoroom_section.add("Default Access Role", access_label)
             room_name_format = "Username"
             if avc_settings["channel_name_type"] in channel_name_template:
                 room_name_format = avc_settings["channel_name_type"].capitalize()
