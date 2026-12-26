@@ -12,6 +12,7 @@ from redbot.core import Config, commands
 
 from .policy import (RecentMessages, log_line, login_name, reconnect_url, command_name,
                      chat_text, template_text, render_response, PUBLIC_COMMAND_LIST, public_command_pages, parse_command, twitch_level, command_allowed, resolve_custom_command)
+from .response_tools import DEFAULT_COOLDOWN_MESSAGE
 from .errors import BridgeError
 from .permissions import staff_only
 from .community import CommunityMixin, ROLE_SCOPES, DEFAULT_SHOUTOUT
@@ -649,9 +650,13 @@ class TwitchBridge(CommandDestinationsMixin, AutoShoutoutsMixin, GlobalTriggersM
             if now < self.cooldowns.get(key, 0):
                 if platform == "twitch" and with_route:
                     remaining = max(1, math.ceil(self.cooldowns[key] - now))
-                    unit = "second" if remaining == 1 else "seconds"
                     prefix = cfg.get("command_prefix", "!")
-                    text = f"{prefix}{requested_name} is on cooldown. Try again in {remaining} {unit}."
+                    try:
+                        text = await self._render_cooldown_message(guild_id, record, name, requested_name,
+                            args, user, remaining, prefix, twitch_id, twitch_login)
+                    except (BridgeError, ValueError):
+                        unit = "second" if remaining == 1 else "seconds"
+                        text = f"{prefix}{requested_name} is on cooldown. Try again in {remaining} {unit}."
                     return {"text": text, "canonical": name, "requested_name": requested_name,
                             "scope": scope, "record": copy.deepcopy(record),
                             "broadcaster_id": cfg["broadcaster_id"], "cooldown_notice": True}
@@ -1017,6 +1022,65 @@ class TwitchBridge(CommandDestinationsMixin, AutoShoutoutsMixin, GlobalTriggersM
             await ctx.send("Choose everyone, moderator, broadcaster, or owner.")
             return
         await self._edit_command(ctx, name, "permission", permission)
+
+    async def _cooldown_template_setting(self, ctx, name, message=None, *, global_scope=False, reset=False):
+        try:
+            name = command_name(name)
+            records = await self._global_records() if global_scope else await self.config.guild(ctx.guild).custom_commands()
+            canonical, record = resolve_custom_command(records, name)
+            if record is None:
+                await ctx.send("Command not found.")
+                return
+            if not global_scope and not await self._may_manage_custom(ctx, record):
+                return
+            if message is None and not reset:
+                template = record.get("cooldown_message") or DEFAULT_COOLDOWN_MESSAGE
+                for offset in range(0, len(template), 1700):
+                    await ctx.send(template[offset:offset + 1700],
+                        allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+                return
+            value = None if reset else template_text(message)
+        except ValueError as exc:
+            await ctx.send(str(exc))
+            return
+        if global_scope:
+            await self._global_setting(ctx, canonical, "cooldown_message", value)
+        else:
+            await self._edit_command(ctx, canonical, "cooldown_message", value)
+
+    async def _preview_cooldown_template(self, ctx, name, args, *, global_scope=False):
+        records = await self._global_records() if global_scope else await self.config.guild(ctx.guild).custom_commands()
+        canonical, record = resolve_custom_command(records, name.lower().lstrip("!"))
+        if record is None:
+            await ctx.send("Command not found.")
+            return
+        if not global_scope and not await self._may_manage_custom(ctx, record):
+            return
+        cfg = await self.config.guild(ctx.guild).all()
+        author = getattr(ctx, "author", None)
+        linked = cfg.get("member_links", {}).get(str(getattr(author, "id", "")), {})
+        try:
+            text = await self._render_cooldown_message(ctx.guild.id, record, canonical, name.lower().lstrip("!"),
+                args, getattr(author, "display_name", "ExampleViewer"), record.get("cooldown", 5),
+                cfg.get("command_prefix", "!"), linked.get("twitch_id"), linked.get("login"))
+            await ctx.send("Cooldown preview: " + text, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+        except (BridgeError, ValueError) as exc:
+            await ctx.send("Preview failed: " + str(exc))
+
+    @twitchcommand.command(name="cooldownmessage")
+    async def command_cooldown_message(self, ctx, name: str, *, message: str = None):
+        """Set or view the command's cooldown response template."""
+        await self._cooldown_template_setting(ctx, name, message)
+
+    @twitchcommand.command(name="resetcooldownmessage")
+    async def command_reset_cooldown_message(self, ctx, name: str):
+        """Restore the default cooldown response."""
+        await self._cooldown_template_setting(ctx, name, reset=True)
+
+    @twitchcommand.command(name="previewcooldown")
+    async def command_preview_cooldown(self, ctx, name: str, *, args: str = ""):
+        """Preview a cooldown response without changing counters or sending to Twitch."""
+        await self._preview_cooldown_template(ctx, name, args)
 
     @twitchcommand.command(name="cooldown")
     async def command_cooldown(self, ctx, name: str, seconds: int):

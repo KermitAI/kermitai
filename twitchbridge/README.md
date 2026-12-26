@@ -1986,3 +1986,35 @@ not save the increment. For example:
 ```
 {choose "{user} bonks {target}! Bonked {countup user} times!" "BONK! {target} has been bonked {countup user} times!"}
 ```
+
+### Custom cooldown response templates
+
+Configure a local command with `twitchcommand cooldownmessage <name> <message>`
+or a global command with `twitchglobal cooldownmessage <name> <message>`.
+Omit the message to view the saved template. Use `resetcooldownmessage <name>`
+in the same group to restore the default, or `previewcooldown <name> [arguments]`
+to preview using the full configured cooldown duration.
+
+Cooldown-only variables are `{command}` (prefix and invoked alias), `{remaining}`
+(seconds remaining, rounded up), `{cooldown_seconds}` (configured duration) and
+`{cooldown_unit}` (second/seconds). Shared variables and choose options are
+supported. Counters show saved values and are never incremented by cooldown
+replies or their previews. Example:
+```
+.twitchglobal cooldownmessage bonk {user}, please wait {remaining} {cooldown_unit} before using {command} again!
+.twitchglobal previewcooldown bonk Alexx
+.twitchglobal resetcooldownmessage bonk
+```
+Local changes use the existing staff permissions and owner-only command protections.
+Global changes require the bot owner. Aliases share the canonical command's
+message. Existing definitions use the default reply until customized. If a custom
+template cannot render or exceeds Twitch's 500-character limit, the runtime sends
+the default cooldown reply. Cooldown notices are plain Twitch chat regardless of
+the command's configured output destination or announcement mode.
+
+In Dashboard → Twitch Integration → Custom commands, select Save/View/Preview
+cooldown message or Restore default cooldown message. Bot owners also see Global
+command cooldowns. The form uses the saved template and the existing green save
+confirmation. Deploy the updated TwitchBridge cog, Paimon Dashboard Bridge
+`__init__.py`, and `dashboard.html` together, then reload both cogs and refresh
+the browser. The Node proxy has no changes for this feature.

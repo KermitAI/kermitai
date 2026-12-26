@@ -37,6 +37,45 @@ class GlobalCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.cog._prepare_command(1, "rps", "", "twitch", 0, "Viewer"))
         self.assertIsNotNone(await self.cog._prepare_command(2, "rps", "", "twitch", 0, "Viewer"))
 
+    async def test_custom_cooldown_templates_variables_preview_and_reset(self):
+        await self.add("bonk", "Bonked {counter} times")
+        await self.cog.global_alias_add(self.ctx, "bonk", "bop")
+        template = '{choose "{user}, {command}: {remaining}/{cooldown_seconds} {cooldown_unit}; {target}; {counter}; {countup user}" "Wait {remaining}"}'
+        await self.cog.global_cooldown_message(self.ctx, "bop", message=template)
+        self.assertEqual(self.global_data["commands"]["bonk"]["cooldown_message"], template)
+        self.cog._send_twitch = AsyncMock()
+        await self.cog._prepare_command(1, "bop", "Alexx", "twitch", 0, "Viewer", with_route=True)
+        counters = copy.deepcopy(self.cfg["response_counters"])
+        from unittest.mock import patch
+        variables = self.cog._extra_variables.__func__.__globals__
+        with patch.object(variables['random'], 'choice', side_effect=lambda choices: choices[0]):
+            reply = await self.cog._prepare_command(1, "bop", "Alexx", "twitch", 0, "Viewer", with_route=True)
+            self.assertEqual(reply['text'], 'Viewer, !bop: 5/5 seconds; @Alexx; 1; 0')
+            await self.cog.global_preview_cooldown(self.ctx, "bonk", args="Alexx")
+            self.assertIn('!bonk: 5/5 seconds', self.ctx.send.call_args.args[0])
+        self.assertEqual(self.cfg["response_counters"], counters)
+        await self.cog.global_cooldown_message(self.ctx, "bonk")
+        self.assertEqual(self.ctx.send.call_args.args[0], template)
+        await self.cog.global_reset_cooldown_message(self.ctx, "bop")
+        self.assertIsNone(self.global_data['commands']['bonk']['cooldown_message'])
+        await self.cog.command_cooldown_message(self.ctx, "hello", message="Wait {remaining}, {user}!")
+        await self.cog._prepare_command(1, "hello", "", "twitch", 0, "Viewer", with_route=True)
+        notice = await self.cog._prepare_command(1, "hello", "", "twitch", 0, "Viewer", with_route=True)
+        self.assertEqual(notice['text'], 'Wait 5, Viewer!')
+        await self.cog.command_reset_cooldown_message(self.ctx, "hello")
+        self.assertIsNone(self.cfg['custom_commands']['hello']['cooldown_message'])
+
+    async def test_cooldown_template_fallback_and_owner_only_edit_guard(self):
+        await self.cog.command_cooldown_message(self.ctx, "hello", message="x" * 501)
+        await self.cog._prepare_command(1, "hello", "", "twitch", 0, "Viewer", with_route=True)
+        notice = await self.cog._prepare_command(1, "hello", "", "twitch", 0, "Viewer", with_route=True)
+        self.assertIn('Try again in 5 seconds', notice['text'])
+        self.cfg['custom_commands']['hello']['permission'] = 'owner'
+        self.ctx.author = types.SimpleNamespace(id=99)
+        self.cog.bot.is_owner = AsyncMock(return_value=False)
+        await self.cog.command_cooldown_message(self.ctx, "hello", message="changed")
+        self.assertEqual(self.cfg['custom_commands']['hello']['cooldown_message'], 'x' * 501)
+
     async def test_cooldown_notice_for_local_and_global_aliases_preserves_deadline(self):
         await self.add("bonk", "Bonked {counter} times")
         await self.cog.global_alias_add(self.ctx, "bonk", "bop")

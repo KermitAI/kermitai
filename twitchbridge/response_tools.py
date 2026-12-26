@@ -8,6 +8,8 @@ from .errors import BridgeError
 from .policy import chat_text
 from .variables import DYNAMIC, ExtraVariablesMixin
 
+DEFAULT_COOLDOWN_MESSAGE = "{command} is on cooldown. Try again in {remaining} {cooldown_unit}."
+
 API = "https://api.twitch.tv/helix/"
 COUNTER = re.compile(r"\{counter(?::([a-z0-9_]{1,32}))?\}")
 VARIABLE = re.compile(r"\{([a-z_]+)\}")
@@ -61,7 +63,7 @@ def apply_response(template, values, counters, source, counter_keys=None, extend
         counter = COUNTER.fullmatch(raw)
         if counter:
             name = counter[1] or source
-            return str(updated[counter_keys.get(name, name)])
+            return str(updated.get(counter_keys.get(name, name), 0))
         return str(values.get(raw[1:-1], raw))
     return pattern.sub(replace, template), updated
 
@@ -161,7 +163,7 @@ class ResponseToolsMixin(ExtraVariablesMixin):
             pass
         return "Unknown game"
 
-    async def _render_shared(self, guild_id, template, *, user="", args="", source="response", twitch_id=None, login=None, extra=None, truncate=False, target_identity=None, preview=False, preserve_lines=False, limits=None):
+    async def _render_shared(self, guild_id, template, *, user="", args="", source="response", twitch_id=None, login=None, extra=None, truncate=False, target_identity=None, preview=False, preserve_lines=False, limits=None, increment_counters=True):
         batch = isinstance(template, dict)
         templates = template if batch else {"text": template}
         template = "\n".join(templates.values())
@@ -194,7 +196,7 @@ class ResponseToolsMixin(ExtraVariablesMixin):
                     values["attendance"] = viewer.get("attendance_total", 0)
             values.update(extra or {})
             counters = cfg.get("response_counters", {}) if names or countups else {}
-            _, updated = apply_response(template, values, counters, source, counter_keys, extended)
+            _, updated = apply_response(template, values, counters, source, counter_keys, extended, increment=increment_counters)
             if countups:
                 # Explicit target first; greetings/events can use the actor login.
                 subject = target or ("@" + login if login else "")
@@ -203,7 +205,7 @@ class ResponseToolsMixin(ExtraVariablesMixin):
                 if not re.fullmatch(r"@[a-zA-Z0-9_]{1,25}", subject):
                     raise ValueError("{countup user} needs a target username or an identified Twitch user.")
                 key = f"countup:{bid}:{source}:{subject[1:].lower()}"
-                updated[key] = updated.get(key, 0) + 1
+                updated[key] = updated.get(key, 0) + (1 if increment_counters else 0)
                 extended.update({raw: str(updated[key]) for raw in countups})
             rendered = {}
             for field, part in templates.items():
@@ -219,9 +221,18 @@ class ResponseToolsMixin(ExtraVariablesMixin):
                 else:
                     text = chat_text(text)
                 rendered[field] = text
-            if updated != counters and not preview:
+            if updated != counters and not preview and increment_counters:
                 await group.response_counters.set(updated)
             return rendered if batch else rendered["text"]
+
+    async def _render_cooldown_message(self, guild_id, record, name, requested_name, args, user,
+                                       remaining, prefix, twitch_id=None, login=None):
+        template = record.get("cooldown_message") or DEFAULT_COOLDOWN_MESSAGE
+        extra = {"command": prefix + requested_name, "remaining": remaining,
+                 "cooldown_seconds": record.get("cooldown", 5),
+                 "cooldown_unit": "second" if remaining == 1 else "seconds"}
+        return await self._render_shared(guild_id, template, user=user, args=args, source=name,
+            twitch_id=twitch_id, login=login, extra=extra, preview=True, increment_counters=False)
 
     async def _observe_stream(self, guild_id, stream):
         async with self._tool_lock(guild_id):

@@ -80,6 +80,20 @@ class GlobalCommandsMixin:
             return
         await self._global_setting(ctx, name, "permission", permission)
 
+    @twitchglobal.command(name="cooldownmessage")
+    async def global_cooldown_message(self, ctx, name: str, *, message: str = None):
+        """Set or view a global command's cooldown response."""
+        await self._cooldown_template_setting(ctx, name, message, global_scope=True)
+
+    @twitchglobal.command(name="resetcooldownmessage")
+    async def global_reset_cooldown_message(self, ctx, name: str):
+        """Restore a global command's default cooldown response."""
+        await self._cooldown_template_setting(ctx, name, global_scope=True, reset=True)
+
+    @twitchglobal.command(name="previewcooldown")
+    async def global_preview_cooldown(self, ctx, name: str, *, args: str = ""):
+        await self._preview_cooldown_template(ctx, name, args, global_scope=True)
+
     @twitchglobal.command(name="cooldown")
     async def global_cooldown(self, ctx, name: str, seconds: int):
         if not 0 <= seconds <= 86400:
