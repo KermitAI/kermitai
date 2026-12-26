@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import copy
+import math
 import time
 from collections import OrderedDict
 
@@ -646,6 +647,14 @@ class TwitchBridge(CommandDestinationsMixin, AutoShoutoutsMixin, GlobalTriggersM
             key = (guild_id, "global:" + name if scope == "global" else name)
             now = time.monotonic()
             if now < self.cooldowns.get(key, 0):
+                if platform == "twitch" and with_route:
+                    remaining = max(1, math.ceil(self.cooldowns[key] - now))
+                    unit = "second" if remaining == 1 else "seconds"
+                    prefix = cfg.get("command_prefix", "!")
+                    text = f"{prefix}{requested_name} is on cooldown. Try again in {remaining} {unit}."
+                    return {"text": text, "canonical": name, "requested_name": requested_name,
+                            "scope": scope, "record": copy.deepcopy(record),
+                            "broadcaster_id": cfg["broadcaster_id"], "cooldown_notice": True}
                 return None
             text = await self._render_shared(guild_id, record["response"], user=user, args=args, source=name, twitch_id=twitch_id, login=twitch_login)
             self.cooldowns[key] = now + record.get("cooldown", 5)

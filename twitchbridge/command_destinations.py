@@ -61,6 +61,10 @@ class CommandDestinationsMixin:
             canonical, record = resolve_custom_command(records, prepared["requested_name"])
             if canonical != prepared["canonical"] or record != prepared["record"]:
                 raise BridgeError("Command settings changed before delivery; run the command again.")
+            if prepared.get("cooldown_notice"):
+                await self._send_twitch(guild_id, prepared["text"],
+                                        expected_broadcaster=prepared["broadcaster_id"])
+                return
             # Global definitions remain Twitch-only; channel-specific routing is local.
             dest = record.get("destination", {"type": "reply"}) if prepared["scope"] == "local" else {"type": "twitch"}
             target = dest["type"]

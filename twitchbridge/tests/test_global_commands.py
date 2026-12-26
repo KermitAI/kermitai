@@ -37,6 +37,38 @@ class GlobalCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.cog._prepare_command(1, "rps", "", "twitch", 0, "Viewer"))
         self.assertIsNotNone(await self.cog._prepare_command(2, "rps", "", "twitch", 0, "Viewer"))
 
+    async def test_cooldown_notice_for_local_and_global_aliases_preserves_deadline(self):
+        await self.add("bonk", "Bonked {counter} times")
+        await self.cog.global_alias_add(self.ctx, "bonk", "bop")
+        self.cog._send_twitch = AsyncMock()
+        for name, scope, canonical in [("hello", "local", "hello"), ("bop", "global", "bonk")]:
+            await self.cog._prepare_command(1, name, "", "twitch", 0, "Viewer", with_route=True)
+            deadlines = dict(self.cog.cooldowns)
+            counters = copy.deepcopy(self.cfg["response_counters"])
+            reply = await self.cog._prepare_command(1, name, "", "twitch", 0, "Other", with_route=True)
+            self.assertTrue(reply["cooldown_notice"])
+            self.assertEqual(reply["scope"], scope)
+            self.assertEqual(reply["canonical"], canonical)
+            self.assertIn("Try again in 5 seconds", reply["text"])
+            self.assertEqual(self.cog.cooldowns, deadlines)
+            self.assertEqual(self.cfg["response_counters"], counters)
+            await self.cog._deliver_custom_command(1, reply, "twitch")
+            self.cog._send_twitch.assert_awaited_with(1, reply["text"], expected_broadcaster="123")
+        self.assertIsNone(await self.cog._prepare_command(1, "hello", "", "discord", 0, "Viewer", with_route=True))
+
+    async def test_cooldown_notice_does_not_bypass_permissions_or_use_destination(self):
+        record = self.cfg["custom_commands"]["hello"]
+        record.update(permission="moderator", destination={"type": "discord", "channel": 123}, response_mode="announcement")
+        self.cog._send_twitch = AsyncMock()
+        await self.cog._prepare_command(1, "hello", "", "twitch", 1, "Mod", with_route=True)
+        self.assertIsNone(await self.cog._prepare_command(1, "hello", "", "twitch", 0, "Viewer", with_route=True))
+        reply = await self.cog._prepare_command(1, "hello", "", "twitch", 1, "Mod", with_route=True)
+        await self.cog._deliver_custom_command(1, reply, "twitch")
+        self.cog._send_twitch.assert_awaited_once_with(1, reply["text"], expected_broadcaster="123")
+        self.cfg["broadcaster_id"] = "changed"
+        with self.assertRaises(module.BridgeError):
+            await self.cog._deliver_custom_command(1, reply, "twitch")
+
     async def test_local_command_or_alias_shadows_global_without_permission_bypass(self):
         await self.add("hello")
         self.cfg["custom_commands"]["hello"]["permission"] = "moderator"
