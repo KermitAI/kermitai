@@ -8,7 +8,6 @@ from decimal import Decimal, InvalidOperation
 import discord
 from redbot.core import Config, commands
 
-
 def validate(kind, value):
     value = value.strip()
     if not value:
@@ -305,6 +304,9 @@ class BuilderChoice(discord.ui.View):
 
 class Forms(commands.Cog):
     """Build reusable forms and attach them to bot messages."""
+    form_id_pattern = re.compile(r"[a-z0-9_-]{1,40}")
+    answer_types = (("Short text", "short"), ("Paragraph", "paragraph"), ("Number", "number"), ("Yes / No", "yesno"))
+
     def __init__(self, bot):
         self.bot = bot
         self.config = Config.get_conf(self, identifier=827419620503, force_registration=True)
@@ -315,6 +317,22 @@ class Forms(commands.Cog):
 
     def lock(self, guild_id, user_id):
         return self.locks.setdefault((guild_id, user_id), asyncio.Lock())
+
+    async def write_form(self, guild, form_id, form, *, creating, revision):
+        """Save an editor's snapshot only if its starting version is still current."""
+        group = self.config.guild(guild)
+        if creating and any(binding["form_id"] == form_id for binding in (await group.bindings()).values()):
+            return None
+        async with group.forms() as saved:
+            current = saved.get(form_id)
+            if creating:
+                if current is not None:
+                    return None
+            elif current is None or current.get("revision") != revision:
+                return None
+            record = {**(current or {}), **copy.deepcopy(form), "revision": uuid.uuid4().hex}
+            saved[form_id] = record
+        return record
 
     async def cog_load(self):
         for guild_id, data in (await self.config.all_guilds()).items():
@@ -449,7 +467,7 @@ class Forms(commands.Cog):
                     await self.builder_message(ctx, text="The name must be 1–45 characters.")
                     return
                 form_id = await self.ask(ctx, "What is its unique ID? Use 1–40 lowercase letters, numbers, hyphens or underscores.")
-                if not re.fullmatch(r"[a-z0-9_-]{1,40}", form_id) or form_id in existing:
+                if not self.form_id_pattern.fullmatch(form_id) or form_id in existing:
                     await self.builder_message(ctx, text="Invalid or already used form ID.")
                     return
                 channel_text = await self.ask(ctx, "Which text channel should receive responses?", channel=True)
@@ -464,9 +482,7 @@ class Forms(commands.Cog):
                 if not 1 <= len(question) <= 45:
                     await self.builder_message(ctx, text="Questions must be 1–45 characters. Try again.")
                     continue
-                kind = await self.choose(ctx, "Choose the answer type", question, (
-                    ("Short text", "short"), ("Paragraph", "paragraph"),
-                    ("Number", "number"), ("Yes / No", "yesno"), ("Cancel", "cancel")))
+                kind = await self.choose(ctx, "Choose the answer type", question, (*self.answer_types, ("Cancel", "cancel")))
                 form["questions"].append(dict(text=question, type=kind))
                 while True:
                     action = await self.choose(ctx, "Question added — next step",
@@ -476,12 +492,13 @@ class Forms(commands.Cog):
                         (("Save", "save"), ("Save and exit", "save and exit"),
                          ("Add another question", "add"), ("Cancel", "cancel")))
                     if action in ("save", "save and exit"):
-                        async with group.forms() as saved:
-                            if form_id in saved and not existing.get(form_id):
-                                await self.builder_message(ctx, text="That ID was saved by another builder. Cancelled.")
-                                return
-                            saved[form_id] = copy.deepcopy(form)
-                        existing[form_id] = copy.deepcopy(form)
+                        previous = existing.get(form_id)
+                        saved = await self.write_form(ctx.guild, form_id, form, creating=previous is None,
+                                                      revision=previous.get("revision") if previous else None)
+                        if saved is None:
+                            await self.builder_message(ctx, text="That form changed or has pending button cleanup. Builder ended.")
+                            return
+                        existing[form_id] = saved
                         await self.builder_message(ctx, text=f"Saved `{form_id}` with {len(form['questions'])} questions.")
                         if action == "save and exit":
                             return
@@ -517,27 +534,40 @@ class Forms(commands.Cog):
         if ctx.guild.id in self.builders:
             await ctx.send("Finish or cancel the open form builder before deleting a form.")
             return
-        # Reserve the builder slot so an edit cannot restore the deleted form.
         self.builders.add(ctx.guild.id)
         try:
-            group = self.config.guild(ctx.guild)
+            result = await self.remove_form(ctx.guild, form_id)
+        finally:
+            self.builders.discard(ctx.guild.id)
+        if result is None:
+            await ctx.send("Unknown form ID.")
+            return
+        removed, failed = result
+        text = f"Deleted form `{form_id}`. Cleaned up {removed} linked button(s). Existing member drafts remain available in DMs."
+        if failed:
+            text += f" Could not remove {failed} button(s). Restore channel access and run this command again to retry."
+        await ctx.send(text, allowed_mentions=discord.AllowedMentions.none())
+
+    async def remove_form(self, guild, form_id):
+        """Delete a form, retaining unresolved bindings so cleanup can be retried."""
+        group = self.config.guild(guild)
+        async with group.bindings.get_lock():
             bindings = await group.bindings()
             linked = {key: value for key, value in bindings.items() if value["form_id"] == form_id}
             async with group.forms() as forms:
                 if form_id not in forms and not linked:
-                    await ctx.send("Unknown form ID.")
-                    return
+                    return None
                 forms.pop(form_id, None)
             removed, failed = [], []
-            expected_id = f"forms:{ctx.guild.id}:{form_id}"
+            expected_id = f"forms:{guild.id}:{form_id}"
             for message_id, binding in linked.items():
                 channel_id = binding.get("channel_id")
                 # Older bindings did not store channel IDs. Search accessible channels
                 # once, retaining unresolved bindings so cleanup can be retried.
                 if channel_id:
-                    channels = [ctx.guild.get_channel_or_thread(channel_id)]
+                    channels = [guild.get_channel_or_thread(channel_id)]
                 else:
-                    channels = list(ctx.guild.text_channels) + list(ctx.guild.threads)
+                    channels = list(guild.text_channels) + list(guild.threads)
                 found = False
                 inaccessible = False
                 for channel in channels:
@@ -571,21 +601,17 @@ class Forms(commands.Cog):
                     else:
                         # Already deleted messages/channels require no cleanup.
                         removed.append(message_id)
-            async with group.bindings() as saved:
-                for message_id in removed:
-                    saved.pop(message_id, None)
+            for message_id in removed:
+                bindings.pop(message_id, None)
+            if removed:
+                await group.bindings.set(bindings)
             for view in self.views[:]:
                 if isinstance(view, Launch) and any(
                     getattr(item, "custom_id", None) == expected_id for item in view.children
                 ):
                     view.stop()
                     self.views.remove(view)
-            text = f"Deleted form `{form_id}`. Cleaned up {len(removed)} linked button(s). Existing member drafts remain available in DMs."
-            if failed:
-                text += f" Could not remove {len(failed)} button(s). Restore channel access and run this command again to retry."
-            await ctx.send(text, allowed_mentions=discord.AllowedMentions.none())
-        finally:
-            self.builders.discard(ctx.guild.id)
+            return len(removed), len(failed)
 
     @forms.command(name="attach")
     async def attach(self, ctx, form_id: str, message: str, *, label: str = "Open form"):
@@ -597,28 +623,33 @@ class Forms(commands.Cog):
         except commands.BadArgument:
             await ctx.send("I couldn't find that message. Supply its message link or ID.")
             return
-        if form_id not in await self.config.guild(ctx.guild).forms():
-            await ctx.send("Unknown form ID.")
-            return
-        if message.guild != ctx.guild or message.author.id != self.bot.user.id:
-            await ctx.send("Choose a message sent by this bot in this server.")
-            return
-        if message.components:
-            await ctx.send("That message already has components. Choose a bot message without buttons to preserve its existing controls.")
-            return
+        error = await self.attach_form(ctx.guild, form_id, message, label)
+        await ctx.send(error or "Form button attached.")
+
+    async def attach_form(self, guild, form_id, message, label):
+        """Attach a persistent launcher to a bot message without replacing controls."""
+        if message.guild != guild or message.author.id != self.bot.user.id:
+            return "Choose a message sent by this bot in this server."
         if not 1 <= len(label) <= 80:
-            await ctx.send("The button label must be 1–80 characters.")
-            return
-        view = Launch(self, ctx.guild.id, form_id, label)
-        async with self.config.guild(ctx.guild).bindings() as bindings:
-            bindings[str(message.id)] = dict(form_id=form_id, label=label, channel_id=message.channel.id)
-        try:
-            await message.edit(view=view)
-        except discord.HTTPException:
-            async with self.config.guild(ctx.guild).bindings() as bindings:
-                bindings.pop(str(message.id), None)
-            await ctx.send("Could not edit that message.")
-            return
-        self.views.append(view)
-        await ctx.send("Form button attached.")
+            return "The button label must be 1–80 characters."
+        group = self.config.guild(guild)
+        message_id = str(message.id)
+        async with group.bindings.get_lock():
+            if form_id not in await group.forms():
+                return "Unknown form ID."
+            bindings = await group.bindings()
+            if message.components or message_id in bindings:
+                return "That message already has components. Choose a bot message without buttons."
+            view = Launch(self, guild.id, form_id, label)
+            bindings[message_id] = dict(form_id=form_id, label=label, channel_id=message.channel.id)
+            await group.bindings.set(bindings)
+            try:
+                await message.edit(view=view)
+            except discord.HTTPException:
+                bindings.pop(message_id)
+                await group.bindings.set(bindings)
+                view.stop()
+                return "Could not edit that message."
+            self.views.append(view)
+        return None
 

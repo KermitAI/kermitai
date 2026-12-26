@@ -52,26 +52,11 @@ class AutoRoomCommands(MixinMeta, ABC):
 
         source_channel = ctx.guild.get_channel(autoroom_info["source_channel"])
         if isinstance(source_channel, discord.VoiceChannel):
-            member_roles = self.get_member_roles(source_channel)
-
-            access_text = ""
-            if member_roles:
-                for role in member_roles:
-                    autoroom_type = self._get_autoroom_type(autoroom_channel, role)
-                    if not access_text:
-                        access_text = autoroom_type
-                    elif access_text != autoroom_type:
-                        # Multiple member roles present, and we can't determine the autoroom type
-                        access_text = "custom"
-                        break
-            else:
-                access_text = self._get_autoroom_type(
-                    autoroom_channel, autoroom_channel.guild.default_role
-                )
-            access_text = access_text.capitalize()
-            if member_roles:
-                access_text += ", only certain roles"
-            room_settings.add("Access", access_text)
+            access_roles = self.get_access_roles(source_channel, autoroom_info["access_role_id"])
+            access_types = {self._get_autoroom_type(autoroom_channel, role) for role in access_roles}
+            access_text = ", ".join(access_types) if len(access_types) == 1 else "custom"
+            room_settings.add("Access", access_text.capitalize() if access_roles else "Access role unavailable")
+            member_roles = [role for role in access_roles if not role.is_default()]
             if member_roles:
                 room_settings.add(
                     "Member Roles", ", ".join(role.name for role in member_roles)
@@ -352,12 +337,6 @@ class AutoRoomCommands(MixinMeta, ABC):
             )
             return False
 
-        # Gather member roles and determine the lowest ranked member role
-        member_roles = self.get_member_roles(source_channel)
-        lowest_member_role = 999999999999
-        for role in member_roles:
-            lowest_member_role = min(lowest_member_role, role.position)
-
         asc = await self.get_autoroom_source_config(source_channel)
         if not asc:
             await self._send_temp_error_message(
@@ -367,17 +346,30 @@ class AutoRoomCommands(MixinMeta, ABC):
             )
             return False
 
+        access_role_id = autoroom_info["access_role_id"]
+        access_roles = self.get_access_roles(source_channel, access_role_id)
+        default_role = ctx.guild.default_role
+        restricted_access = access_role_id is not None and access_role_id != default_role.id
+        member_roles = [role for role in access_roles if not role.is_default()]
         perms = Perms(autoroom_channel.overwrites)
 
         denied_message = ""
         to_modify = [member_or_role]
         if not member_or_role:
             # Public/locked/private command
-            to_modify = member_roles or [source_channel.guild.default_role]
+            if not access_roles:
+                await self._send_temp_error_message(ctx, "this room's default access role is no longer available.")
+                return False
+            to_modify = access_roles
+            if restricted_access:
+                perms.update(default_role, asc["perms"]["deny"])
             if access != "allow":
                 for member in autoroom_channel.members:
                     perms.update(member, asc["perms"]["allow"])
         elif access == "allow":
+            if restricted_access and member_or_role == default_role:
+                await self._send_temp_error_message(ctx, "this room has a restricted default access role.")
+                return False
             # If we are allowing a bot role, allow it
             if isinstance(
                 member_or_role, discord.Role
@@ -405,7 +397,7 @@ class AutoRoomCommands(MixinMeta, ABC):
             elif (
                 isinstance(member_or_role, discord.Role)
                 and member_roles
-                and member_or_role.position < lowest_member_role
+                and member_or_role.position < min(role.position for role in member_roles)
             ):
                 denied_message = "this AutoRoom is using member roles, so I can't allow a lower hierarchy role."
         # Deny a specific user

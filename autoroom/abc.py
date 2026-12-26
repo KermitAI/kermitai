@@ -99,5 +99,11 @@ class MixinMeta(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def get_access_roles(
+        self, autoroom_source: discord.VoiceChannel, access_role_id: int | None
+    ) -> list[discord.Role]:
+        raise NotImplementedError
+
+    @abstractmethod
     async def get_bot_roles(self, guild: discord.Guild) -> list[discord.Role]:
         raise NotImplementedError
