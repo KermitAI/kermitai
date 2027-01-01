@@ -55,6 +55,8 @@ class GlobalCommandsMixin:
             if record is None:
                 raise ValueError("Global command not found.")
             record[field] = value
+            if field == "permission":
+                record.pop("permissions", None)
             return f"Global command `{canonical}` updated."
         await self._change_global(ctx, change)
 
@@ -71,6 +73,14 @@ class GlobalCommandsMixin:
     async def global_preview(self, ctx, name: str, *, args: str = ""):
         """Preview the global definition using this server's linked stream context."""
         await self._preview_custom_command(ctx, name, args, global_scope=True)
+
+    @twitchglobal.command(name="audience")
+    async def global_audience(self, ctx, name: str, *, permissions: str):
+        await self._set_command_audience(ctx, name, permissions, global_scope=True)
+
+    @twitchglobal.command(name="users")
+    async def global_users(self, ctx, name: str, *, users: str = ""):
+        await self._set_command_users(ctx, name, users, global_scope=True)
 
     @twitchglobal.command(name="permission")
     async def global_permission(self, ctx, name: str, permission: str):

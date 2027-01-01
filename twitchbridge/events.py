@@ -325,7 +325,7 @@ class ChannelEventsMixin:
                 if not text:
                     raise ValueError("The event message rendered as empty text.")
                 await self._send_twitch(guild_id, text, expected_broadcaster=broadcaster_id,
-                    announcement=settings.get("mode", "chat") == "announcement", event_guard=(revision, kind, received))
+                    announcement=settings.get("modes", {}).get(kind, settings.get("mode", "chat")) == "announcement", event_guard=(revision, kind, received))
                 self.event_last_sent[(guild_id, kind)] = time.monotonic()
                 self._event_count(guild_id, "sent")
                 self.event_deliveries[guild_id] = f"Last {kind} message sent"
@@ -399,6 +399,19 @@ class ChannelEventsMixin:
             return
         await self._change_events(ctx.guild, lambda data: data.update(mode=mode))
         await ctx.send(f"Event message mode set to {mode}.")
+
+    @twitchevents.command(name="eventmode")
+    async def event_type_mode(self, ctx, kind: str, mode: str):
+        """Choose chat or announcement for one event type."""
+        try:
+            kind = event_kind(kind)
+            mode = mode.lower()
+            if mode not in ("chat", "announcement"):
+                raise ValueError("Choose chat or announcement.")
+            await self._change_events(ctx.guild, lambda data: data.setdefault("modes", {}).__setitem__(kind, mode))
+            await ctx.send("Event delivery mode saved.")
+        except ValueError as exc:
+            await ctx.send(str(exc))
 
     @twitchevents.command(name="cooldown")
     async def event_cooldown(self, ctx, kind: str, seconds: int):

@@ -109,6 +109,8 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.cog.bot = types.SimpleNamespace(cog_disabled_in_guild=AsyncMock(return_value=False),
             message_eligible_as_command=AsyncMock(return_value=True), get_context=AsyncMock(return_value=types.SimpleNamespace(valid=False, author=author, guild=guild)),
             get_valid_prefixes=AsyncMock(return_value=["."]), is_owner=AsyncMock(return_value=False), is_mod=AsyncMock(return_value=False))
+        self.cog.bot.get_guild = lambda gid: guild if gid == guild.id else None
+        self.cog.bot.get_cog = lambda name: None
         await self.cog.on_message(message)
         self.assertEqual(channel.send.call_args.args[0], "Hello DiscordViewer! testing on streamer")
         channel.send.reset_mock()

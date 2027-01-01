@@ -91,13 +91,21 @@ class QuotesMixin:
     async def quote_enabled(self, ctx, enabled: bool):
         await self._edit_quote(ctx, enabled=enabled)
 
+    @twitchquote.command(name="audience")
+    async def quote_audience(self, ctx, *, permissions: str):
+        selected = list(dict.fromkeys(permissions.lower().replace(",", " ").split()))
+        if not selected or set(selected) - {"broadcaster", "leadmod", "moderator", "vip", "subscriber", "follower", "everyone"}:
+            await ctx.send("Choose valid Twitch permission roles.")
+            return
+        await self._edit_quote(ctx, permissions=selected)
+
     @twitchquote.command(name="permission")
     async def quote_permission(self, ctx, permission: str):
         permission = permission.lower()
         if permission not in ("everyone", "moderator", "broadcaster"):
             await ctx.send("Choose everyone, moderator, or broadcaster.")
             return
-        await self._edit_quote(ctx, permission=permission)
+        await self._edit_quote(ctx, permission=permission, permissions=None)
 
     @twitchquote.command(name="mode")
     async def quote_mode(self, ctx, mode: str):
@@ -223,7 +231,7 @@ class QuotesMixin:
             if not settings["enabled"]:
                 raise BridgeError("Quote submissions are not enabled for this channel.")
             required = {"everyone": 0, "moderator": 1, "broadcaster": 2}[settings["permission"]]
-            if twitch_level(event) < required:
+            if not settings.get("permissions") and twitch_level(event) < required:
                 raise BridgeError("You do not have permission to submit quotes on this channel.")
             guild = self.bot.get_guild(guild_id)
             if guild is None or await self.bot.cog_disabled_in_guild(self, guild):
@@ -236,6 +244,9 @@ class QuotesMixin:
             login = event.get("chatter_user_login", "")
             if not re.fullmatch(r"[a-zA-Z0-9_]{1,25}", login):
                 raise BridgeError("The quote submitter's Twitch username is unavailable.")
+        if settings.get("permissions") and not await self._command_audience_allowed(
+                guild_id, settings, twitch_level(event), event.get("chatter_user_id"), event.get("badges", [])):
+            raise BridgeError("You do not have permission to submit quotes on this channel.")
         fields = await self._render_quote_layout(guild_id, cfg, settings, event, text)
         async with self.settings_lock:
             latest = await self.config.guild_from_id(guild_id).all()

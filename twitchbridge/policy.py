@@ -146,7 +146,9 @@ def public_command_pages(cfg, global_records=None):
                  if resolve_custom_command(local, name)[1] is None}
     effective.update(local)
     names = [prefix + name for name, record in sorted(effective.items())
-             if record.get("permission") == "everyone" and record.get("platform") in ("twitch", "both")]
+             if record.get("permission") != "owner" and not record.get("allowed_users")
+             and ("everyone" in record["permissions"] if record.get("permissions") else record.get("permission") == "everyone")
+             and record.get("platform") in ("twitch", "both")]
     if not names:
         return ["No public custom Twitch commands are configured yet."]
     pages, page = [], "Commands: "

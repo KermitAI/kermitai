@@ -20,6 +20,7 @@ class CommandDestinationTests(unittest.IsolatedAsyncioTestCase):
         self.guild.get_channel = lambda ident: self.channels.get(ident)
         self.ctx.guild = self.guild
         self.cog.bot.get_guild = lambda gid: self.guild if gid == 1 else None
+        self.cog.bot.get_cog = lambda name: None
         self.cog.bot.cog_disabled_in_guild = AsyncMock(return_value=False)
         self.cog._send_twitch = AsyncMock()
         self.cfg["custom_commands"]["hello"]["cooldown"] = 0

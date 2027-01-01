@@ -167,7 +167,7 @@ class ResponseToolsMixin(ExtraVariablesMixin):
         batch = isinstance(template, dict)
         templates = template if batch else {"text": template}
         template = "\n".join(templates.values())
-        values = {"user": user, "args": args, "target": target_mention(args), "url": "https://twitch.tv/" + login if login and re.fullmatch(r"[a-zA-Z0-9_]{1,25}", login) else "", "streak": 0, "attendance": 0}
+        values = {"user": user, "username": login or user, "args": args, "target": target_mention(args), "url": "https://twitch.tv/" + login if login and re.fullmatch(r"[a-zA-Z0-9_]{1,25}", login) else "", "streak": 0, "attendance": 0}
         target = values["target"]
         values["targeturl"] = "https://twitch.tv/" + target[1:] if target else ""
         requested = set(VARIABLE.findall(template))
@@ -278,6 +278,8 @@ class ResponseToolsMixin(ExtraVariablesMixin):
                 return
             viewers = latest.get("viewer_data", {})
             data = viewers.setdefault(broadcaster_id, {}).setdefault(uid, {})
+            if event.get("chatter_user_login"):
+                data["login"] = event["chatter_user_login"]
             if streak.get("attendance_enabled", False) and data.get("attendance_stream") != stream["id"]:
                 data["attendance_total"] = data.get("attendance_total", 0) + 1
                 data["attendance_stream"] = stream["id"]

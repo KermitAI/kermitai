@@ -625,7 +625,32 @@ class TwitchBridge(CommandDestinationsMixin, AutoShoutoutsMixin, GlobalTriggersM
     def _command_lock(self, guild_id):
         return self.command_locks.setdefault(guild_id, asyncio.Lock())
 
-    async def _prepare_command(self, guild_id, name, args, platform, level, user, broadcaster_id=None, twitch_id=None, twitch_login=None, discord_owner=False, with_route=False):
+    async def _command_audience_allowed(self, guild_id, record, level, twitch_id, badges):
+        allowed_users = record.get("allowed_users", [])
+        if allowed_users and str(twitch_id) not in {entry["id"] for entry in allowed_users}:
+            return False
+        selected = record.get("permissions")
+        if not selected:
+            return True
+        roles = {badge.get("set_id") for badge in badges or []}
+        if level >= 2:
+            roles.add("broadcaster")
+        if level >= 1:
+            roles.add("moderator")
+        if "lead_moderator" in roles:
+            roles.add("leadmod")
+        if "founder" in roles:
+            roles.add("subscriber")
+        if "everyone" in selected or roles.intersection(selected):
+            return True
+        if "follower" in selected and twitch_id:
+            try:
+                return await self._followage(guild_id, twitch_id) != "Not following this channel"
+            except (BridgeError, ValueError):
+                return False
+        return False
+
+    async def _prepare_command(self, guild_id, name, args, platform, level, user, broadcaster_id=None, twitch_id=None, twitch_login=None, discord_owner=False, with_route=False, badges=None):
         async with self._command_lock(guild_id):
             cfg = await self.config.guild_from_id(guild_id).all()
             if not cfg["enabled"] or (broadcaster_id is not None and cfg["broadcaster_id"] != broadcaster_id):
@@ -643,7 +668,12 @@ class TwitchBridge(CommandDestinationsMixin, AutoShoutoutsMixin, GlobalTriggersM
                     is_owner = bool(twitch_id and owner.get("user_id") and str(twitch_id) == str(owner["user_id"]))
                 elif platform == "discord":
                     is_owner = discord_owner
-            if not record or not command_allowed(record, platform, level, is_owner=is_owner):
+            permission_record = record
+            if record and platform == "twitch" and record.get("permissions") and record.get("permission") != "owner":
+                permission_record = dict(record, permission="everyone")
+            if not record or not command_allowed(permission_record, platform, level, is_owner=is_owner):
+                return None
+            if platform == "twitch" and not await self._command_audience_allowed(guild_id, record, level, twitch_id, badges):
                 return None
             key = (guild_id, "global:" + name if scope == "global" else name)
             now = time.monotonic()
@@ -828,7 +858,7 @@ class TwitchBridge(CommandDestinationsMixin, AutoShoutoutsMixin, GlobalTriggersM
                     continue
                 await self._record_presence(guild_id, broadcaster_id, event)
                 text = await self._prepare_command(guild_id, *parsed, "twitch", twitch_level(event),
-                                                   event.get("chatter_user_name", "viewer"), broadcaster_id, event.get("chatter_user_id"), event.get("chatter_user_login"), with_route=True)
+                                                   event.get("chatter_user_name", "viewer"), broadcaster_id, event.get("chatter_user_id"), event.get("chatter_user_login"), with_route=True, badges=event.get("badges", []))
                 if text:
                     await self._deliver_custom_command(guild_id, text, "twitch")
             except (BridgeError, ValueError, discord.HTTPException) as exc:
@@ -925,6 +955,8 @@ class TwitchBridge(CommandDestinationsMixin, AutoShoutoutsMixin, GlobalTriggersM
                                        + ". The current platform setting was kept. Use Twitch-only or remove conflicting aliases.")
                         return
                 record[field] = value
+                if field == "permission":
+                    record.pop("permissions", None)
         await ctx.send(f"Command `{name}` updated.")
 
     @twitchcommand.command(name="edit")
@@ -1013,6 +1045,43 @@ class TwitchBridge(CommandDestinationsMixin, AutoShoutoutsMixin, GlobalTriggersM
             await ctx.send("Choose twitch, discord, or both.")
             return
         await self._edit_command(ctx, name, "platform", platform)
+
+    async def _set_command_audience(self, ctx, name, permissions, *, global_scope=False):
+        selected = list(dict.fromkeys(permissions.lower().replace(",", " ").split()))
+        supported = {"broadcaster", "leadmod", "moderator", "vip", "subscriber", "follower", "everyone"}
+        if not selected or set(selected) - supported:
+            await ctx.send("Select broadcaster, leadmod, moderator, vip, subscriber, follower, or everyone.")
+            return
+        if global_scope:
+            await self._global_setting(ctx, name, "permissions", selected)
+        else:
+            await self._edit_command(ctx, name, "permissions", selected)
+
+    async def _set_command_users(self, ctx, name, users, *, global_scope=False):
+        try:
+            names = list(dict.fromkeys(users.replace(",", " ").split()))
+            if len(names) > 25:
+                raise ValueError("Choose up to 25 Twitch users.")
+            identities = []
+            for username in names:
+                identity = await self._lookup_twitch(username.lstrip("@"))
+                identities.append({"id": str(identity["id"]), "login": identity["login"]})
+            if global_scope:
+                await self._global_setting(ctx, name, "allowed_users", identities)
+            else:
+                await self._edit_command(ctx, name, "allowed_users", identities)
+        except (ValueError, BridgeError) as exc:
+            await ctx.send(str(exc))
+
+    @twitchcommand.command(name="audience")
+    async def command_audience(self, ctx, name: str, *, permissions: str):
+        """Choose the Twitch roles allowed to run a command."""
+        await self._set_command_audience(ctx, name, permissions)
+
+    @twitchcommand.command(name="users")
+    async def command_users(self, ctx, name: str, *, users: str = ""):
+        """Restrict a command to specified Twitch accounts; blank clears the restriction."""
+        await self._set_command_users(ctx, name, users)
 
     @twitchcommand.command(name="permission")
     async def command_permission(self, ctx, name: str, permission: str):

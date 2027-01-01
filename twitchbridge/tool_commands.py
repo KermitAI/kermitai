@@ -121,6 +121,27 @@ class ToolCommandsMixin:
         """Change only an existing timer's message."""
         await self._timer_edit(ctx, name, message=message)
 
+    @twitchtimer.command(name="schedule")
+    async def timer_schedule(self, ctx, name: str, seconds: int, aligned: bool, offset: int, min_messages: int, window: int):
+        """Set repeat interval, stream-start alignment, and recent chat activity requirements."""
+        try:
+            name = tool_name(name)
+            if not 10 <= seconds <= 86400 or not 0 <= offset <= 86400:
+                raise ValueError("Use an interval of 10–86400 seconds and an offset of 0–86400 seconds.")
+            if not 0 <= min_messages <= 10000 or not 10 <= window <= 86400:
+                raise ValueError("Choose 0–10000 chat lines within 10–86400 seconds. Zero disables the activity requirement.")
+            def change(data):
+                if name not in data:
+                    raise ValueError("Timer not found.")
+                data[name].update(seconds=seconds, start_offset=offset if aligned else None,
+                                  min_messages=min_messages, activity_window=window)
+                if aligned:
+                    data[name]["live_only"] = True
+            await self._edit_tools(ctx.guild, "timers", change)
+            await ctx.send("Timer schedule saved.")
+        except ValueError as exc:
+            await ctx.send(str(exc))
+
     @twitchtimer.command(name="view")
     async def timer_view(self, ctx, name: str):
         try:
@@ -165,10 +186,18 @@ class ToolCommandsMixin:
                     schedule = "Already attempted this stream"
                 else:
                     try:
-                        due = datetime.fromisoformat(stream["started_at"].replace("Z", "+00:00")).timestamp() + timer["seconds"]
+                        due = datetime.fromisoformat(stream["started_at"].replace("Z", "+00:00")).timestamp() + (timer["start_offset"] if timer.get("start_offset") is not None else timer["seconds"])
                         schedule = f"Due in {max(0, int(due - time.time()))}s from stream-start schedule"
                     except (KeyError, ValueError, TypeError):
                         schedule = "Waiting for stream start time"
+            elif timer.get("start_offset") is not None:
+                try:
+                    first = datetime.fromisoformat(stream["started_at"].replace("Z", "+00:00")).timestamp() + timer["start_offset"]
+                    elapsed = max(0, time.time() - first)
+                    next_due = first + int(elapsed // timer["seconds"] + (elapsed % timer["seconds"] > 0)) * timer["seconds"]
+                    schedule = f"Stream start + {timer['start_offset']}s, then every {timer['seconds']}s; next slot in {max(0, int(next_due-time.time()))}s"
+                except (KeyError, ValueError, TypeError):
+                    schedule = "Waiting for stream start time"
             else:
                 session = stream["id"] if timer.get("live_only", True) else None
                 due = self.timer_due.get((ctx.guild.id, cfg["broadcaster_id"], timer_name, session, timer["seconds"]))
@@ -233,6 +262,23 @@ class ToolCommandsMixin:
                 data[name] = {"word": word, "message": message, "enabled": True, "cooldown": 30}
             await self._edit_tools(ctx.guild, "chat_triggers", change)
             await ctx.send("Chat trigger saved with a 30-second cooldown.")
+        except ValueError as exc:
+            await ctx.send(str(exc))
+
+    @twitchtrigger.command(name="edit")
+    async def trigger_edit(self, ctx, name: str, word: str, *, message: str):
+        """Edit an existing trigger phrase and response."""
+        try:
+            name, message = tool_name(name), template_text(message)
+            word = " ".join(word.split())
+            if not word or len(word) > 100:
+                raise ValueError("Use a trigger phrase of 1–100 characters.")
+            def change(data):
+                if name not in data:
+                    raise ValueError("Trigger not found.")
+                data[name].update(word=word, message=message)
+            await self._edit_tools(ctx.guild, "chat_triggers", change)
+            await ctx.send("Trigger saved.")
         except ValueError as exc:
             await ctx.send(str(exc))
 
@@ -310,6 +356,16 @@ class ToolCommandsMixin:
                 await group.game_counters.set(sorted(names))
             await ctx.send(f"Counter {name}: per-game tracking {'enabled' if enabled else 'disabled'}. Existing totals preserved.")
         except ValueError as exc:
+            await ctx.send(str(exc))
+
+    @twitchcounter.command(name="trigger")
+    async def counter_trigger(self, ctx, name: str):
+        """Increment a named counter once using its configured game scope."""
+        try:
+            name = tool_name(name)
+            value = await self._render_shared(ctx.guild.id, "{counter:" + name + "}", source=name)
+            await ctx.send(f"{name}: {value}")
+        except (ValueError, BridgeError) as exc:
             await ctx.send(str(exc))
 
     @twitchcounter.command(name="view")
@@ -551,8 +607,14 @@ class ToolCommandsMixin:
     @twitchfirst.command(name="user")
     async def first_user(self, ctx, username: str, *, message: str):
         try:
-            identity, message = await self._lookup_twitch(username), template_text(message)
-            await self._edit_tools(ctx.guild, "first_message", lambda data: data.setdefault("users", {}).__setitem__(identity["id"], message))
+            users = (await self.config.guild(ctx.guild).first_message()).get("users", {})
+            uid = username[3:] if username.startswith("id:") else None
+            identity = {"id": uid, "login": uid} if uid in users else await self._lookup_twitch(username)
+            message = template_text(message)
+            def change(data):
+                data.setdefault("users", {})[identity["id"]] = message
+                data.setdefault("user_names", {})[identity["id"]] = identity["login"]
+            await self._edit_tools(ctx.guild, "first_message", change)
             await ctx.send("Per-user greeting saved.")
         except (BridgeError, ValueError) as exc:
             await ctx.send(str(exc))
@@ -560,7 +622,9 @@ class ToolCommandsMixin:
     @twitchfirst.command(name="removeuser")
     async def first_removeuser(self, ctx, username: str):
         try:
-            identity = await self._lookup_twitch(username)
+            users = (await self.config.guild(ctx.guild).first_message()).get("users", {})
+            uid = username[3:] if username.startswith("id:") else None
+            identity = {"id": uid} if uid in users else await self._lookup_twitch(username)
             await self._edit_tools(ctx.guild, "first_message", lambda data: data.setdefault("users", {}).pop(identity["id"], None))
             await ctx.send("Per-user greeting removed.")
         except (BridgeError, ValueError) as exc:
@@ -671,6 +735,25 @@ class ToolCommandsMixin:
             data = cfg.get("viewer_data", {}).get(cfg["broadcaster_id"], {}).get(identity["id"], {})
             suffix = f" Total streams attended: {data.get('attendance_total', 0)}." if cfg.get("streak_settings", {}).get("attendance_enabled", False) else ""
             await ctx.send(f"{identity['login']}: stream streak {data.get('streak', 0)}." + suffix)
+        except (BridgeError, ValueError) as exc:
+            await ctx.send(str(exc))
+
+    @twitchstreak.command(name="reset")
+    async def streak_reset(self, ctx, username: str):
+        """Reset streak and first-message greeting history, preserving total attendance."""
+        try:
+            identity = await self._lookup_twitch(username)
+            async with self._tool_lock(ctx.guild.id):
+                group = self.config.guild(ctx.guild)
+                cfg = await group.all()
+                viewers = cfg.get("viewer_data", {})
+                data = viewers.get(cfg["broadcaster_id"], {}).get(identity["id"], {})
+                for key in ("streak", "last_session", "streak_greeted_stream", "greeted", "greeted_stream"):
+                    data.pop(key, None)
+                await group.viewer_data.set(viewers)
+                self.presence_seen = {key: value for key, value in self.presence_seen.items()
+                                      if not (key[0] == ctx.guild.id and key[3] == identity["id"])}
+            await ctx.send("Viewer streak and greeting history reset.")
         except (BridgeError, ValueError) as exc:
             await ctx.send(str(exc))
 

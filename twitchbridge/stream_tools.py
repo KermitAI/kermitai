@@ -2,6 +2,7 @@
 import asyncio
 import math
 import time
+from collections import deque
 from datetime import datetime
 import discord
 
@@ -30,6 +31,7 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
         self.timer_due, self.trigger_due, self.presence_seen = {}, {}, {}
         self.stream_timer_claimed = set()
         self.timer_health = {}
+        self.chat_line_history = {}
         self.ad_cache, self.ad_locks, self.ad_retry_after = {}, {}, {}
         self.ad_break_cache = {}
         self.ad_pending, self.ad_claimed = set(), set()
@@ -44,11 +46,11 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
             async with self._tool_lock(guild.id):
                 group = self.config.guild(guild)
                 data = await getattr(group, field)()
-                before = {name: (item.get("seconds"), item.get("enabled"), item.get("live_only", True), item.get("per_stream", False))
+                before = {name: (item.get("seconds"), item.get("enabled"), item.get("live_only", True), item.get("per_stream", False), item.get("start_offset"), item.get("min_messages", 0), item.get("activity_window", 300))
                           for name, item in data.items()} if field == "timers" else {}
                 change(data)
                 if field == "timers":
-                    after = {name: (item.get("seconds"), item.get("enabled"), item.get("live_only", True), item.get("per_stream", False))
+                    after = {name: (item.get("seconds"), item.get("enabled"), item.get("live_only", True), item.get("per_stream", False), item.get("start_offset"), item.get("min_messages", 0), item.get("activity_window", 300))
                              for name, item in data.items()}
                     changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
                     for key in list(self.timer_due):
@@ -199,21 +201,24 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
             except asyncio.TimeoutError:
                 pass
 
-    async def _claim_stream_timer(self, gid, bid, session, name, revision):
+    async def _claim_stream_timer(self, gid, bid, session, name, revision, slot=None):
         async with self._tool_lock(gid):
             group = self.config.guild_from_id(gid)
             cfg = await group.all()
             timer = cfg.get("timers", {}).get(name, {})
             if (not cfg["enabled"] or cfg["broadcaster_id"] != bid
                     or cfg.get("automation_revision", 0) != revision
-                    or not timer.get("enabled") or not timer.get("per_stream", False)):
+                    or not timer.get("enabled") or (not timer.get("per_stream", False) and timer.get("start_offset") is None)):
                 return None
             notices = cfg.get("stream_timer_notices", {})
             sessions = notices.setdefault(bid, {})
             names = sessions.setdefault(session, [])
-            if name in names:
+            receipt = name if slot is None else f"repeat:{name}:{timer.get('start_offset')}:{timer['seconds']}:{slot}"
+            if receipt in names:
                 return False
-            names.append(name)
+            names.append(receipt)
+            if len(names) > 10000:
+                del names[:-10000]
             while len(sessions) > 10:
                 sessions.pop(next(iter(sessions)))
             while len(notices) > 10:
@@ -221,8 +226,17 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
             await group.stream_timer_notices.set(notices)
             return True
 
+    def _timer_activity_ready(self, gid, bid, session, timer, now):
+        minimum = timer.get("min_messages", 0)
+        if not minimum:
+            return True
+        history = self.chat_line_history.get((gid, bid, session), ())
+        cutoff = now - timer.get("activity_window", 300)
+        return sum(stamp >= cutoff for stamp in history) >= minimum
+
     async def _tick_tools(self):
         now = time.monotonic()
+        observed_claims = set()
         for gid, cfg in list(self.tool_configs.items()):
             bid, rev = cfg["broadcaster_id"], cfg.get("automation_revision", 0)
             info = self.stream_cache.get(gid, {})
@@ -235,17 +249,20 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
                     if stream is None:
                         continue
                     claim = (gid, bid, stream["id"], name)
+                    observed_claims.add(claim)
                     if claim in self.stream_timer_claimed:
                         continue
                     try:
                         started = datetime.fromisoformat(stream["started_at"].replace("Z", "+00:00"))
                         if started.tzinfo is None:
                             continue
-                        due_at = started.timestamp() + timer["seconds"]
+                        due_at = started.timestamp() + (timer["start_offset"] if timer.get("start_offset") is not None else timer["seconds"])
                     except (KeyError, ValueError, TypeError):
                         continue
                     lateness = time.time() - due_at
                     if lateness < 0 or lateness > 60:
+                        continue
+                    if not self._timer_activity_ready(gid, bid, stream["id"], timer, now):
                         continue
                     claimed = await self._claim_stream_timer(gid, bid, stream["id"], name, rev)
                     if claimed is not None:
@@ -254,10 +271,36 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
                         self._enqueue_tool(gid, bid, "stream_timer", name, timer["message"],
                                            session=stream["id"], revision=rev, timer_record=dict(timer))
                     continue
+                if timer.get("start_offset") is not None:
+                    if stream is None:
+                        continue
+                    try:
+                        started = datetime.fromisoformat(stream["started_at"].replace("Z", "+00:00"))
+                        first_due = started.timestamp() + timer["start_offset"]
+                    except (KeyError, ValueError, TypeError):
+                        continue
+                    elapsed = time.time() - first_due
+                    if elapsed < 0:
+                        continue
+                    slot = int(elapsed // timer["seconds"])
+                    if elapsed - slot * timer["seconds"] > 60:
+                        continue
+                    claim = (gid, bid, stream["id"], name, slot, timer["seconds"], timer["start_offset"])
+                    observed_claims.add(claim)
+                    if claim in self.stream_timer_claimed or not self._timer_activity_ready(gid, bid, stream["id"], timer, now):
+                        continue
+                    claimed = await self._claim_stream_timer(gid, bid, stream["id"], name, rev, slot=slot)
+                    if claimed is not None:
+                        self.stream_timer_claimed.add(claim)
+                    if claimed:
+                        self._enqueue_tool(gid, bid, "timer", name, timer["message"], session=stream["id"], revision=rev, timer_record=dict(timer))
+                    continue
                 session = stream["id"] if timer.get("live_only", True) else None
                 key = (gid, bid, name, session, timer["seconds"])
                 due = self.timer_due.setdefault(key, now + timer["seconds"])
                 if now >= due:
+                    if not self._timer_activity_ready(gid, bid, session, timer, now):
+                        continue
                     self.timer_due[key] = now + timer["seconds"]
                     queued = self._enqueue_tool(gid, bid, "timer", name, timer["message"],
                         session=session, revision=rev, timer_record=dict(timer))
@@ -278,9 +321,7 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
                     self._enqueue_tool(gid, bid, "ad", "ads", ad_message(cfg["ad_settings"], lead),
                         priority=0, session=stream["id"], revision=rev, ad_at=at, lead=lead, ad_offset=offset, ad_duration=schedule.get("duration", 0))
         if len(self.stream_timer_claimed) > 10000:
-            active = {(gid, info.get("broadcaster_id"), info["stream"]["id"])
-                      for gid, info in self.stream_cache.items() if info.get("stream")}
-            self.stream_timer_claimed = {key for key in self.stream_timer_claimed if key[:3] in active}
+            self.stream_timer_claimed.intersection_update(observed_claims)
         if len(self.timer_due) > 10000:
             self.timer_due = {k: due for k, due in self.timer_due.items() if due > now - 3600}
         if len(self.ad_claimed) > 10000:
@@ -298,6 +339,19 @@ class StreamToolsMixin(ToolCommandsMixin, ResponseToolsMixin, AdsMixin):
                 cfg = await self.config.guild_from_id(gid).all()
                 if not cfg["enabled"] or cfg["broadcaster_id"] != bid:
                     continue
+                info = self.stream_cache.get(gid, {})
+                stream = info.get("stream") if info.get("broadcaster_id") == bid else None
+                auth = await self.config.bot_auth() if hasattr(self.config, "bot_auth") else {}
+                if event.get("chatter_user_id") != auth.get("user_id"):
+                    session = stream.get("id") if stream else None
+                    stamp = time.monotonic()
+                    for key in {(gid, bid, session), (gid, bid, None)}:
+                        history = self.chat_line_history.setdefault(key, deque(maxlen=10000))
+                        while history and history[0] < stamp - 86400:
+                            history.popleft()
+                        history.append(stamp)
+                    if len(self.chat_line_history) > 2000:
+                        self.chat_line_history = {key: value for key, value in self.chat_line_history.items() if value and value[-1] >= stamp - 86400}
                 await self._record_presence(gid, bid, event)
                 text = event.get("message", {}).get("text", "")
                 if parse_command(text, cfg.get("command_prefix", "!")):
